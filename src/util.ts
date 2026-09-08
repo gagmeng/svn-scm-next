@@ -138,7 +138,11 @@ export function isReadOnly(operation: Operation): boolean {
     case Operation.Show:
     case Operation.Info:
     case Operation.Changes:
+<<<<<<< HEAD
     case Operation.Patch:
+=======
+    case Operation.List:
+>>>>>>> 6d62553 (perf: treat svn list as read-only operation)
       return true;
     default:
       return false;
