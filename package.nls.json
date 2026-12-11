@@ -34,6 +34,7 @@
   "command.svn.removeUnversioned.title": "Remove unversioned files",
   "command.svn.renameExplorer.title": "Rename with SVN",
 
+  "command.svn.openMergeEditor.title": "Open in Merge Editor",
   "command.svn.resolve.title": "Resolve conflicts for selected",
   "command.svn.resolveAll.title": "Resolve all conflicts",
   "command.svn.revert.title": "Revert Selected File",

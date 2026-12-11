@@ -330,6 +330,12 @@
                 "category": "SVN"
             },
             {
+                "command": "svn.openMergeEditor",
+                "title": "%command.svn.openMergeEditor.title%",
+                "category": "SVN",
+                "icon": "$(git-merge)"
+            },
+            {
                 "command": "svn.resolve",
                 "title": "%command.svn.resolve.title%",
                 "category": "SVN",
@@ -547,6 +553,10 @@
                 {
                     "command": "svn.renameExplorer",
                     "when": "false"
+                },
+                {
+                    "command": "svn.openMergeEditor",
+                    "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
                 },
                 {
                     "command": "svn.resolve",
@@ -786,7 +796,7 @@
                     "group": "navigation"
                 },
                 {
-                    "command": "svn.resolve",
+                    "command": "svn.openMergeEditor",
                     "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup == conflicts",
                     "group": "inline"
                 },

@@ -14,7 +14,8 @@ import {
   ISvnPathChange,
   ISvnPath,
   ISvnListItem,
-  ISvnBlameInfo
+  ISvnBlameInfo,
+  ISvnTextConflictInputs
 } from "./common/types";
 import { sequentialize } from "./decorators";
 import * as encodeUtil from "./encoding";
@@ -22,7 +23,7 @@ import { exists, writeFile, stat, readdir } from "./fs";
 import { getBranchName } from "./helpers/branch";
 import { configuration } from "./helpers/configuration";
 import { runHook } from "./helpers/hooks";
-import { parseInfoXml } from "./parser/infoParser";
+import { getTextConflictInputs, parseInfoXml } from "./parser/infoParser";
 import { parseSvnList } from "./parser/listParser";
 import { parseSvnLog } from "./parser/logParser";
 import { parseStatusXml } from "./parser/statusParser";
@@ -1162,5 +1163,15 @@ export class Repository {
     files = files.map(file => this.removeAbsolutePath(file));
     const args = ["lock", "-m", message, ...files];
     return this.exec(args);
+  }
+
+  public async getTextConflictInputs(
+    file: string
+  ): Promise<ISvnTextConflictInputs | undefined> {
+    const target = this.removeAbsolutePath(file);
+    // Bypass the info cache: conflict artifacts change while the user resolves
+    // the file, so a cached snapshot would point at stale .mine/.rN files.
+    const result = await this.exec(["info", "--xml", target]);
+    return getTextConflictInputs(await parseInfoXml(result.stdout));
   }
 }

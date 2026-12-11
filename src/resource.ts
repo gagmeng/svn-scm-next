@@ -53,6 +53,16 @@ export class Resource implements SourceControlResourceState {
 
   @memoize
   get command(): Command {
+    // A conflicted working copy file opens in the merge editor; the command
+    // falls back to a plain open when VS Code lacks the merge editor.
+    if (!this.remote && this.type === Status.CONFLICTED) {
+      return {
+        command: "svn.openMergeEditor",
+        title: "Open in Merge Editor",
+        arguments: [this]
+      };
+    }
+
     const diffHead = configuration.get<boolean>("diff.withHead", true);
     const changesLeftClick = configuration.get<string>(
       "sourceControl.changesLeftClick",

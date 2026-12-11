@@ -44,6 +44,26 @@ export interface ISvnInfo {
     author: string;
     date: string;
   };
+  /**
+   * Present for conflicted working copy entries; holds the conflict artifacts
+   * that `svn info --xml` reports. A file can carry several conflicts, so the
+   * parser keeps the raw shape (single object or array).
+   */
+  conflict?: ISvnConflict | ISvnConflict[];
+}
+
+export interface ISvnConflict {
+  operation?: string;
+  type?: string;
+  prevBaseFile?: string;
+  prevWcFile?: string;
+  curBaseFile?: string;
+}
+
+export interface ISvnTextConflictInputs {
+  base: string;
+  current: string;
+  incoming: string;
 }
 
 export interface ISvnPath {

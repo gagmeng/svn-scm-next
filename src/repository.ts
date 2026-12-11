@@ -965,6 +965,12 @@ export class Repository implements IRemoteRepository {
     return this.run(Operation.Info, () => this.repository.getInfo(path));
   }
 
+  public async getTextConflictInputs(path: string) {
+    return this.run(Operation.Info, () =>
+      this.repository.getTextConflictInputs(path)
+    );
+  }
+
   public async patch(files: string[]) {
     return this.run(Operation.Patch, () => this.repository.patch(files));
   }
