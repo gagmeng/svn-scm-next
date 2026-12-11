@@ -213,11 +213,13 @@ export class Svn {
     if (options.log !== false && stderr.length > 0) {
       const name = this.lastCwd.split(/[\\\/]+/).pop();
       const err = stderr
-        .split("\n")
-        .filter((line: string) => line)
+        .split(/\r?\n/)
+        .filter((line: string) => line.trim().length > 0)
         .map((line: string) => `[${name}]$ ${line}`)
         .join("\n");
-      this.logOutput(err);
+      if (err) {
+        this.logOutput(err + "\n");
+      }
     }
 
     if (exitCode) {
@@ -332,11 +334,13 @@ export class Svn {
     if (options.log !== false && stderr.length > 0) {
       const name = this.lastCwd.split(/[\\\/]+/).pop();
       const err = stderr
-        .split("\n")
-        .filter((line: string) => line)
+        .split(/\r?\n/)
+        .filter((line: string) => line.trim().length > 0)
         .map((line: string) => `[${name}]$ ${line}`)
         .join("\n");
-      this.logOutput(err);
+      if (err) {
+        this.logOutput(err + "\n");
+      }
     }
 
     return { exitCode, stdout, stderr };
