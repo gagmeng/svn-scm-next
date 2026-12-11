@@ -55,8 +55,23 @@ export class RepositoryFilesWatcher implements IDisposable {
         this.repoWatch.bind(this)
       );
 
+      // Throwing from a watcher callback is an uncaught exception in the
+      // extension host; the directory can legitimately vanish (working copy
+      // deleted, UNC path lost), so report and keep going instead.
       repoWatcher.on("error", error => {
-        throw error;
+        console.warn("SVN: repository watcher failed", error);
+      });
+
+      // Close the handle on dispose: otherwise a closed repository keeps
+      // emitting `.svn` events for the rest of the session.
+      this.disposables.push({
+        dispose: () => {
+          try {
+            repoWatcher.close();
+          } catch {
+            // Already closed.
+          }
+        }
       });
 
       onRepoChange = this._onRepoChange.event;

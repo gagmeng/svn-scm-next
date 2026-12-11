@@ -133,7 +133,11 @@ export class Repository {
       args.push("--show-updates");
     }
 
-    const result = await this.exec(args);
+    // A status scan drives the SCM view: if its process hangs (a working copy
+    // lock held elsewhere, or `--show-updates` against an unreachable server),
+    // the operation never ends and automatic refresh stops for the session.
+    // The budget is generous enough for large working copies.
+    const result = await this.exec(args, { timeout: 120000 });
 
     const status: IFileStatus[] = await parseStatusXml(result.stdout);
 

@@ -93,6 +93,8 @@ export class Repository implements IRemoteRepository {
   public isIncomplete: boolean = false;
   public needCleanUp: boolean = false;
   private remoteChangedUpdateInterval?: ReturnType<typeof setInterval>;
+  /** A file change arrived while a status scan was running; scan again after. */
+  private statusPendingAfterCurrent = false;
   private deletedUris: Uri[] = [];
   private canSaveAuth: boolean = false;
 
@@ -317,18 +319,22 @@ export class Repository implements IRemoteRepository {
 
     this.updateRemoteChangedFiles();
 
-    // On change config, dispose current interval and create a new.
-    configuration.onDidChange(e => {
-      if (e.affectsConfiguration("svn.remoteChanges.checkFrequency")) {
-        if (this.remoteChangedUpdateInterval) {
-          clearInterval(this.remoteChangedUpdateInterval);
+    // On change config, dispose current interval and create a new. Pushed into
+    // `disposables`: otherwise the listener survives dispose() and can start a
+    // fresh interval for a repository that no longer exists.
+    this.disposables.push(
+      configuration.onDidChange(e => {
+        if (e.affectsConfiguration("svn.remoteChanges.checkFrequency")) {
+          if (this.remoteChangedUpdateInterval) {
+            clearInterval(this.remoteChangedUpdateInterval);
+          }
+
+          this.createRemoteChangedInterval();
+
+          this.updateRemoteChangedFiles();
         }
-
-        this.createRemoteChangedInterval();
-
-        this.updateRemoteChangedFiles();
-      }
-    });
+      })
+    );
 
     this.status();
 
@@ -462,11 +468,12 @@ export class Repository implements IRemoteRepository {
       return;
     }
 
-    // Only a status scan already in flight makes this refresh redundant.
-    // Checking `isIdle()` instead would also skip the refresh while an
-    // unrelated operation runs, and a single hung operation would then
-    // disable automatic refresh until the window is reloaded.
+    // Only a status scan already in flight makes this refresh redundant, and
+    // even then the work must not be dropped: if this is the last change the
+    // user makes, nothing else would pick it up and the SCM view would stay
+    // stale. Remember it and run one more scan once the current one ends.
     if (this.operations.isRunning(Operation.Status)) {
+      this.statusPendingAfterCurrent = true;
       return;
     }
 
@@ -475,13 +482,24 @@ export class Repository implements IRemoteRepository {
 
   @debounce(1000)
   private eventuallyUpdateWhenIdleAndWait(): void {
-    this.updateWhenIdleAndWait();
+    this.updateWhenIdleAndWait().catch(() => {
+      // Already reported by the operation itself; a failed refresh must not
+      // surface as an unhandled rejection.
+    });
   }
 
   @throttle
   private async updateWhenIdleAndWait(): Promise<void> {
     await this.whenIdleAndFocused();
+
+    this.statusPendingAfterCurrent = false;
     await this.status();
+
+    // Changes seen while this scan was running need another pass.
+    if (this.statusPendingAfterCurrent) {
+      this.eventuallyUpdateWhenIdleAndWait();
+    }
+
     await timeout(5000);
   }
 
@@ -1235,10 +1253,14 @@ export class Repository implements IRemoteRepository {
     }
 
     const run = async () => {
+      // `start` and the event belong inside the try: a listener that throws
+      // synchronously would otherwise skip `finally` and leak the operation
+      // count, leaving the repository permanently "busy".
       this._operations.start(operation);
-      this._onRunOperation.fire(operation);
 
       try {
+        this._onRunOperation.fire(operation);
+
         const result = await this.retryRun(runOperation);
 
         const checkRemote = operation === Operation.StatusRemote;
@@ -1326,6 +1348,15 @@ export class Repository implements IRemoteRepository {
   }
 
   public dispose(): void {
+    // Mark it first so anything still queued fails fast instead of running
+    // against a repository whose watchers and timers are gone.
+    this.state = RepositoryState.Disposed;
+
+    if (this.remoteChangedUpdateInterval) {
+      clearInterval(this.remoteChangedUpdateInterval);
+      this.remoteChangedUpdateInterval = undefined;
+    }
+
     this.disposables = dispose(this.disposables);
   }
 }

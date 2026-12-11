@@ -41,6 +41,7 @@ export class SvnFileSystemProvider implements FileSystemProvider, Disposable {
     this._onDidChangeFile.event;
 
   private changedRepositoryRoots = new Set<string>();
+  private cleanupInterval?: ReturnType<typeof setInterval>;
 
   constructor(private sourceControlManager: SourceControlManager) {
     this.disposables.push(
@@ -54,7 +55,9 @@ export class SvnFileSystemProvider implements FileSystemProvider, Disposable {
       })
     );
 
-    setInterval(() => this.cleanup(), FIVE_MINUTES);
+    // Keep the handle: without it the timer outlives dispose() and pins this
+    // provider in memory after the extension is deactivated.
+    this.cleanupInterval = setInterval(() => this.cleanup(), FIVE_MINUTES);
   }
 
   private onDidChangeRepository({ repository }: RepositoryChangeEvent): void {
@@ -162,12 +165,17 @@ export class SvnFileSystemProvider implements FileSystemProvider, Disposable {
         return await repository.plainLogByTextBuffer(extra.search);
       }
       if (action === SvnUriAction.PATCH) {
-        console.log("here");
         return await repository.patchBuffer([fsPath]);
       }
-    } catch {}
+    } catch (error) {
+      // Returning an empty buffer here would make VS Code treat the original
+      // side as an empty file, so a failed `svn cat` would render as "every
+      // line deleted". Surface the failure instead.
+      console.error("SVN: unable to read virtual file", error);
+      throw FileSystemError.FileNotFound(uri);
+    }
 
-    return new Uint8Array(0);
+    throw FileSystemError.FileNotFound(uri);
   }
 
   writeFile(): void {
@@ -203,6 +211,11 @@ export class SvnFileSystemProvider implements FileSystemProvider, Disposable {
   }
 
   dispose(): void {
+    if (this.cleanupInterval !== undefined) {
+      clearInterval(this.cleanupInterval);
+      this.cleanupInterval = undefined;
+    }
+
     this.disposables.forEach(d => d.dispose());
   }
 }

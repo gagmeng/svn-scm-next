@@ -59,18 +59,28 @@ function _throttle(
   const currentKey = `$throttle$current$${key}`;
   const nextKey = `$throttle$next$${key}`;
 
-  const trigger = function (this: any, ...args: any[]) {
+  const trigger = function (this: any, ...args: any[]): any {
     if (this[nextKey]) {
       return this[nextKey];
     }
 
     if (this[currentKey]) {
-      this[nextKey] = done(this[currentKey]).then(() => {
-        this[nextKey] = undefined;
-        return trigger.apply(this, args);
-      });
+      // Settle on both outcomes: if the in-flight call rejected, `nextKey`
+      // must not stay a permanently rejected promise, or every later call
+      // would return that same rejection and the throttled method would never
+      // run again for the life of the object.
+      const queue: any = (this[nextKey] = done(this[currentKey]).then(
+        () => {
+          this[nextKey] = undefined;
+          return trigger.apply(this, args);
+        },
+        () => {
+          this[nextKey] = undefined;
+          return trigger.apply(this, args);
+        }
+      ));
 
-      return this[nextKey];
+      return queue;
     }
 
     this[currentKey] = fn.apply(this, args);

@@ -214,8 +214,13 @@ export class Svn {
     // ends, `operations.isIdle()` stays false and automatic refresh silently
     // stops working until the window is reloaded. Killing the process makes
     // the operation finish with an error instead.
+    //
+    // No default: `checkout`, `update`, `commit` and a wide `svn log` are
+    // legitimately slow, and killing them mid-flight would leave a half-done
+    // working copy or a locked one. Callers that must not hang (background
+    // status scans) pass an explicit `options.timeout`.
     let timedOut = false;
-    const timeoutMs = options.timeout ?? 60000;
+    const timeoutMs = options.timeout ?? 0;
     const timeoutHandle =
       timeoutMs > 0
         ? setTimeout(() => {
@@ -365,6 +370,25 @@ export class Svn {
 
     const disposables: IDisposable[] = [];
 
+    // Same rationale as `exec`: a hung `svn cat` or `svn diff` would leave the
+    // promise pending forever and keep the corresponding operation counted, so
+    // the caller can bound it. Off by default for the slow commands.
+    let timedOut = false;
+    const timeoutMs = options.timeout ?? 0;
+    const timeoutHandle =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            killProcess(process);
+          }, timeoutMs)
+        : undefined;
+    const clearTimeoutHandle = () => {
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
+    };
+    disposables.push(toDisposable(clearTimeoutHandle));
+
     const once = (
       ee: NodeJS.EventEmitter,
       name: string,
@@ -404,7 +428,15 @@ export class Svn {
       })
     ]);
 
+    clearTimeoutHandle();
     dispose(disposables);
+
+    if (timedOut) {
+      throw new SvnError({
+        message: `svn ${args[0]} timed out after ${timeoutMs}ms`,
+        svnErrorCode: svnErrorCodes.TimedOut
+      });
+    }
 
     if (options.log !== false && stderr.length > 0) {
       const name = this.lastCwd.split(/[\\\/]+/).pop();
