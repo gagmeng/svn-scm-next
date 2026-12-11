@@ -1,5 +1,5 @@
 {
-  "displayName": "SVN (Modified)",
+  "displayName": "SVN-Next",
   "description": "Integrated Subversion source control (Modified version with hooks and exclude overrides)",
   "views.scm.incomingChanges.name": "Incoming Changes",
   "views.scm.branchchanges.name": "Branch Changes",

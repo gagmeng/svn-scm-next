@@ -1,6 +1,6 @@
-# Subversion source control for VS Code (Modified)
+# Subversion source control for VS Code (SVN-Next)
 
-> **This is a modified version** of [johnstoncode.svn-scm](https://github.com/JohnstonCode/svn-scm) with some additional features I need for my work, and the project dependencies have been updated to make building easier in newer versions of VSCode and Node.js.
+> **SVN-Next** is a modified version of [johnstoncode.svn-scm](https://github.com/JohnstonCode/svn-scm) with additional features and updated dependencies for newer versions of VSCode and Node.js.
 
 ## What's Different
 
@@ -186,11 +186,11 @@ Backup or migrate your SVN extension settings.
 
 ---
 
-![GitHub Workflow Status (with branch)](https://img.shields.io/github/actions/workflow/status/NavAI-B/svn-scm/main.yml?branch=master)
+![GitHub Workflow Status (with branch)](https://img.shields.io/github/actions/workflow/status/gagmeng/svn-scm-next/main.yml?branch=master)
 [![semantic-release](https://img.shields.io/badge/%20%20%F0%9F%93%A6%F0%9F%9A%80-semantic--release-e10079.svg)](https://github.com/semantic-release/semantic-release)
 
-[![CodeQL Security Scan](https://github.com/NavAI-B/svn-scm/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/NavAI-B/svn-scm/actions/workflows/github-code-scanning/codeql)
-[![GitHub Security](https://img.shields.io/badge/GitHub-Secured-2ea44f?logo=github)](https://github.com/NavAI-B/svn-scm/security)
+[![CodeQL Security Scan](https://github.com/gagmeng/svn-scm-next/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/gagmeng/svn-scm-next/actions/workflows/github-code-scanning/codeql)
+[![GitHub Security](https://img.shields.io/badge/GitHub-Secured-2ea44f?logo=github)](https://github.com/gagmeng/svn-scm-next/security)
 
 # Prerequisites
 
@@ -206,11 +206,11 @@ If you use [TortoiseSVN](https://tortoisesvn.net/), make sure the option
 ## Feedback & Contributing
 
 * Please report any bugs, suggestions or documentation requests via the
-  [Issues](https://github.com/NavAI-B/svn-scm/issues)
+  [Issues](https://github.com/gagmeng/svn-scm-next/issues)
 * Feel free to submit
-  [pull requests](https://github.com/NavAI-B/svn-scm/pulls)
+  [pull requests](https://github.com/gagmeng/svn-scm-next/pulls)
 
-## [Contributors](https://github.com/NavAI-B/svn-scm/graphs/contributors)
+## [Contributors](https://github.com/gagmeng/svn-scm-next/graphs/contributors)
 
 # Features
 

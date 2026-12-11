@@ -178,7 +178,7 @@ export function destroyAllTempPaths() {
 
 export function activeExtension() {
   return new Promise<void>((resolve, reject) => {
-    const extension = extensions.getExtension("NavAI-B.svn-scm-modified");
+    const extension = extensions.getExtension("gagmeng.svn-scm-next");
     if (!extension) {
       reject();
       return;

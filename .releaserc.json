@@ -19,8 +19,8 @@
     "semantic-release-vsce",
     {
       "path": "@semantic-release/github",
-      "assets": "svn-scm-modified.vsix"
+      "assets": "svn-scm-next.vsix"
     }
   ],
-  "packageVsix": "svn-scm-modified.vsix"
+  "packageVsix": "svn-scm-next.vsix"
 }

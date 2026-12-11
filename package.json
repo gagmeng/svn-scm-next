@@ -1,9 +1,9 @@
 {
-    "name": "svn-scm-modified",
+    "name": "svn-scm-next",
     "displayName": "%displayName%",
     "description": "%description%",
     "version": "2.20.1",
-    "publisher": "NavAI-B",
+    "publisher": "gagmeng",
     "engines": {
         "vscode": "^1.120.0"
     },
@@ -15,13 +15,13 @@
         "timeline"
     ],
     "icon": "images/subversion.png",
-    "homepage": "https://github.com/NavAI-B/svn-scm/blob/master/README.md",
+    "homepage": "https://github.com/gagmeng/svn-scm-next/blob/master/README.md",
     "repository": {
         "type": "git",
-        "url": "https://github.com/NavAI-B/svn-scm.git"
+        "url": "https://github.com/gagmeng/svn-scm-next.git"
     },
     "bugs": {
-        "url": "https://github.com/NavAI-B/svn-scm/issues"
+        "url": "https://github.com/gagmeng/svn-scm-next/issues"
     },
     "categories": [
         "Other",

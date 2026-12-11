@@ -1,5 +1,5 @@
 {
-  "displayName": "SVN（修改版）",
+  "displayName": "SVN-Next",
   "description": "集成 Subversion 源代码管理（修改版，支持 Hook 和排除规则覆盖）",
   "views.scm.incomingChanges.name": "远程变更",
   "views.scm.branchchanges.name": "分支变更",
