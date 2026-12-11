@@ -1017,6 +1017,16 @@ export class Repository implements IRemoteRepository {
     );
   }
 
+  public async plainLogByTextStreaming(
+    search: string,
+    onStdout: (chunk: Buffer) => void,
+    signal?: AbortSignal
+  ) {
+    return this.run(Operation.Log, () =>
+      this.repository.plainLogByTextStreaming(search, onStdout, signal)
+    );
+  }
+
   public async plainLogByTextBuffer(search: string) {
     return this.run(Operation.Log, () =>
       this.repository.plainLogByTextBuffer(search)

@@ -169,6 +169,20 @@ export class Svn {
       disposables.push(toDisposable(() => ee.removeListener(name, fn)));
     };
 
+    const signal = options.signal;
+    if (signal) {
+      const abort = () => process.kill();
+
+      if (signal.aborted) {
+        abort();
+      } else {
+        signal.addEventListener("abort", abort, { once: true });
+        disposables.push(
+          toDisposable(() => signal.removeEventListener("abort", abort))
+        );
+      }
+    }
+
     const [exitCode, stdout, stderr] = await Promise.all<any>([
       new Promise<number>((resolve, reject) => {
         once(process, "error", reject);
@@ -176,7 +190,13 @@ export class Svn {
       }),
       new Promise<Buffer>(resolve => {
         const buffers: Buffer[] = [];
-        on(process.stdout as Readable, "data", (b: Buffer) => buffers.push(b));
+        const onStdout = options.onStdout;
+        on(process.stdout as Readable, "data", (b: Buffer) => {
+          buffers.push(b);
+          if (onStdout) {
+            onStdout(b);
+          }
+        });
         once(process.stdout as Readable, "close", () =>
           resolve(Buffer.concat(buffers))
         );

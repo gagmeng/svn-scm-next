@@ -232,6 +232,16 @@ export interface ICpOptions extends SpawnOptions {
   log?: boolean;
   username?: string;
   password?: string;
+  /**
+   * Streamed raw stdout chunks. Used by progressive writers such as the log
+   * search view; the full decoded output is still returned by the call.
+   */
+  onStdout?: (chunk: Buffer) => void;
+  /**
+   * Kills the spawned SVN process when aborted. The caller is expected to treat
+   * the resulting non-zero exit as a cancellation rather than a failure.
+   */
+  signal?: AbortSignal;
 }
 
 export interface ISvnErrorData {

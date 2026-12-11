@@ -1005,6 +1005,26 @@ export class Repository {
     return result.stdout;
   }
 
+  /**
+   * Run `svn log --search` through the configured SVN executable, streaming
+   * stdout chunks to the caller so the log view can fill in progressively.
+   *
+   * The previous implementation spawned a bare `svn` from PATH, which bypassed
+   * the configured svn.path setting and dropped the stored credentials.
+   */
+  public async plainLogByTextStreaming(
+    search: string,
+    onStdout: (chunk: Buffer) => void,
+    signal?: AbortSignal
+  ) {
+    const result = await this.exec(["log", "--search", search], {
+      onStdout,
+      signal
+    });
+
+    return result.stdout;
+  }
+
   public async plainLogByTextBuffer(search: string) {
     const result = await this.execBuffer(["log", "--search", search]);
 
