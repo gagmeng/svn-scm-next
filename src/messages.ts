@@ -1,4 +1,5 @@
 import * as path from "path";
+import * as crypto from "crypto";
 import { commands, Uri, ViewColumn, WebviewPanel, window, l10n } from "vscode";
 import { SourceControlManager } from "./source_control_manager";
 import { configuration } from "./helpers/configuration";
@@ -8,6 +9,38 @@ export function noChangesToCommit() {
 }
 
 let panel: WebviewPanel;
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, c => {
+    switch (c) {
+      case "&":
+        return "&amp;";
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case '"':
+        return "&quot;";
+      default:
+        return "&#39;";
+    }
+  });
+}
+
+// JSON.stringify does not escape `</script>`, so a commit message containing it
+// would close the script element early. Escape every character that could
+// terminate the script element or be read as a line break by the JS parser, so
+// the value can be embedded verbatim and decodes back to the same string.
+function toInlineScriptString(value: string | undefined): string {
+  return JSON.stringify(value ?? "").replace(
+    /[<>&\u2028\u2029]/g,
+    c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
+function getNonce(): string {
+  return crypto.randomBytes(16).toString("hex");
+}
 
 // for tests only
 let callback: (message: string) => void;
@@ -56,7 +89,12 @@ async function showCommitInput(message?: string, filePaths?: string[]) {
 
     let beforeForm = "";
     if (filePaths && filePaths.length) {
-      const selectedFiles = filePaths.sort().map(f => `<li>${f}</li>`);
+      // File names are attacker-controlled in the sense that they come from
+      // the working copy: escape them or a file called `<img onerror=...>`
+      // would run script inside this webview.
+      const selectedFiles = filePaths
+        .sort()
+        .map(f => `<li>${escapeHtml(f)}</li>`);
 
       if (selectedFiles.length) {
         beforeForm = `
@@ -68,6 +106,8 @@ async function showCommitInput(message?: string, filePaths?: string[]) {
 </div>`;
       }
     }
+
+    const nonce = getNonce();
 
     const html = `<!DOCTYPE html>
 <html lang="en">
@@ -81,9 +121,7 @@ async function showCommitInput(message?: string, filePaths?: string[]) {
   -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${
     panel.webview.cspSource
-  } https:; script-src ${panel.webview.cspSource} 'unsafe-inline'; style-src ${
-    panel.webview.cspSource
-  };">
+  } https:; script-src 'nonce-${nonce}'; style-src ${panel.webview.cspSource};">
 
   <title>Commit Message</title>
   <link rel="stylesheet" href="${styleUri}">
@@ -97,7 +135,7 @@ async function showCommitInput(message?: string, filePaths?: string[]) {
           <a href="#" id="pickCommitMessage">Pick a previous commit message</a>
         </div>
         <label for="message">Commit message</label>
-        <textarea id="message" rows="3" placeholder="${l10n.t("Message (press Ctrl+Enter to commit)")}"></textarea>
+        <textarea id="message" rows="3" placeholder="${escapeHtml(l10n.t("Message (press Ctrl+Enter to commit)"))}"></textarea>
         <button id="commit" class="button-primary">Commit</button>
         <div class="float-right">
           <button id="cancel" class="button button-outline">Cancel</button>
@@ -105,7 +143,7 @@ async function showCommitInput(message?: string, filePaths?: string[]) {
       </fieldset>
     </form>
   </section>
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
 
     const txtMessage = document.getElementById("message");
@@ -114,7 +152,7 @@ async function showCommitInput(message?: string, filePaths?: string[]) {
     const linkPickCommitMessage = document.getElementById("pickCommitMessage");
 
     // load current message
-    txtMessage.value = ${JSON.stringify(message)};
+    txtMessage.value = ${toInlineScriptString(message)};
 
     btnCommit.addEventListener("click", function() {
       vscode.postMessage({
