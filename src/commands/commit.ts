@@ -1,9 +1,10 @@
 import * as path from "path";
-import { SourceControlResourceState, Uri, window } from "vscode";
+import { SourceControlResourceState, Uri, window, l10n } from "vscode";
 import { Status } from "../common/types";
 import { inputCommitMessage } from "../messages";
 import { Resource } from "../resource";
 import { Command } from "./command";
+import { HookError } from "../helpers/hooks";
 
 export class Commit extends Command {
   constructor() {
@@ -70,7 +71,17 @@ export class Commit extends Command {
         repository.inputBox.value = "";
       } catch (error: unknown) {
         console.error(error);
-        window.showErrorMessage((error as any).stderrFormated);
+        if (error instanceof HookError) {
+          window.showErrorMessage(
+            l10n.t(
+              "Pre-commit check failed ({0}): {1}",
+              error.hookName,
+              error.message
+            )
+          );
+        } else {
+          window.showErrorMessage((error as any).stderrFormated);
+        }
       }
     });
   }

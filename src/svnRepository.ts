@@ -570,6 +570,9 @@ export class Repository {
   }
 
   public async commitFiles(message: string, files: string[]) {
+    // A failing preCommit hook must abort the commit: the hook is the user's
+    // gate (lint, tests, policy checks), and committing anyway would defeat
+    // its purpose. HookError propagates up to the command handler.
     await runHook("pre", "commit", files, this.workspaceRoot, this.svn.svnPath);
     const relativeFiles = files.map(file => this.removeAbsolutePath(file));
 

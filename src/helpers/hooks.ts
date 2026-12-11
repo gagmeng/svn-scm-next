@@ -9,6 +9,18 @@ export interface HookConfig {
   command: string;
 }
 
+/** Error thrown when a hook command exits with a non-zero code. */
+export class HookError extends Error {
+  constructor(
+    public readonly hookName: string,
+    public readonly exitCode: number | undefined,
+    message: string
+  ) {
+    super(message);
+    this.name = "HookError";
+  }
+}
+
 /**
  * Get all configured hooks
  */
@@ -78,9 +90,11 @@ export function replaceVariables(
  */
 function execCommand(command: string, cwd: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    cp.exec(command, { cwd, timeout: 30000 }, error => {
+    cp.exec(command, { cwd, timeout: 30000 }, (error, stdout, stderr) => {
       if (error) {
-        reject(error);
+        const exitCode = (error as any).code as number | undefined;
+        const output = [stdout, stderr].filter(Boolean).join("\n").trim();
+        reject(new HookError("unknown", exitCode, output || error.message));
       } else {
         resolve();
       }
@@ -122,6 +136,11 @@ export async function runHook(
       try {
         await execCommand(resolvedCommand, cwd);
       } catch (error) {
+        if (error instanceof HookError) {
+          // Re-throw with the real hook name so callers can identify which
+          // hook aborted the operation.
+          throw new HookError(hookName, error.exitCode, error.message);
+        }
         console.error(
           `SVN Hook [${hookName}] failed for file "${file}":`,
           error
