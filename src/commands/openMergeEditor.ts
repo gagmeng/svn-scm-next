@@ -30,9 +30,7 @@ export class OpenMergeEditor extends Command {
             return;
           }
 
-          const inputs = await repository.getTextConflictInputs(
-            target.fsPath
-          );
+          const inputs = await repository.getTextConflictInputs(target.fsPath);
           if (!inputs) {
             return;
           }

@@ -41,7 +41,11 @@ export function getTextConflictInputs(
     : [];
   const conflict = conflicts.find(value => value.type === "text");
 
-  if (!conflict?.prevBaseFile || !conflict.prevWcFile || !conflict.curBaseFile) {
+  if (
+    !conflict?.prevBaseFile ||
+    !conflict.prevWcFile ||
+    !conflict.curBaseFile
+  ) {
     return undefined;
   }
 
