@@ -21,7 +21,9 @@ export const svnErrorCodes: { [key: string]: string } = {
   RepositoryIsLocked: "E155004",
   NotASvnRepository: "E155007",
   NotShareCommonAncestry: "E195012",
-  WorkingCopyIsTooOld: "E155036"
+  WorkingCopyIsTooOld: "E155036",
+  /** Not an SVN error: the client process was killed after `options.timeout`. */
+  TimedOut: "ETIMEDOUT"
 };
 
 function getSvnErrorCode(stderr: string): string | undefined {
@@ -40,6 +42,29 @@ function getSvnErrorCode(stderr: string): string | undefined {
   }
 
   return void 0;
+}
+
+/**
+ * Kill a spawned svn process. On Windows `ChildProcess.kill()` does not always
+ * terminate the whole tree and a stuck svn.exe may survive it, so fall back to
+ * `taskkill /T /F`, which also kills children.
+ */
+function killProcess(child: cp.ChildProcess): void {
+  if (child.pid === undefined) {
+    return;
+  }
+
+  try {
+    if (process.platform === "win32") {
+      cp.spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        windowsHide: true
+      });
+    } else {
+      child.kill("SIGKILL");
+    }
+  } catch {
+    // The process may already be gone; nothing left to do.
+  }
 }
 
 export function cpErrorHandler(
@@ -183,6 +208,28 @@ export class Svn {
       }
     }
 
+    // A hung svn process (a Windows working copy lock held by another tool, or
+    // a `--show-updates` call to an unreachable server) would otherwise keep
+    // its promise pending forever. Every operation that awaits it then never
+    // ends, `operations.isIdle()` stays false and automatic refresh silently
+    // stops working until the window is reloaded. Killing the process makes
+    // the operation finish with an error instead.
+    let timedOut = false;
+    const timeoutMs = options.timeout ?? 60000;
+    const timeoutHandle =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            killProcess(process);
+          }, timeoutMs)
+        : undefined;
+    const clearTimeoutHandle = () => {
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
+    };
+    disposables.push(toDisposable(clearTimeoutHandle));
+
     const [exitCode, stdout, stderr] = await Promise.all<any>([
       new Promise<number>((resolve, reject) => {
         once(process, "error", reject);
@@ -210,7 +257,15 @@ export class Svn {
       })
     ]);
 
+    clearTimeoutHandle();
     dispose(disposables);
+
+    if (timedOut) {
+      throw new SvnError({
+        message: `svn ${svnCommand} timed out after ${timeoutMs}ms`,
+        svnErrorCode: svnErrorCodes.TimedOut
+      });
+    }
 
     if (!encoding) {
       encoding = encodeUtil.detectEncoding(stdout);

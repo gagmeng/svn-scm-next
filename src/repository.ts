@@ -462,7 +462,11 @@ export class Repository implements IRemoteRepository {
       return;
     }
 
-    if (!this.operations.isIdle()) {
+    // Only a status scan already in flight makes this refresh redundant.
+    // Checking `isIdle()` instead would also skip the refresh while an
+    // unrelated operation runs, and a single hung operation would then
+    // disable automatic refresh until the window is reloaded.
+    if (this.operations.isRunning(Operation.Status)) {
       return;
     }
 
@@ -484,7 +488,11 @@ export class Repository implements IRemoteRepository {
   public async whenIdleAndFocused(): Promise<void> {
     while (true) {
       if (!this.operations.isIdle()) {
-        await eventToPromise(this.onDidRunOperation);
+        // Do not wait on `onDidRunOperation` alone: if the running operation
+        // never finishes (a hung SVN process), that event never fires and the
+        // refresh stays pending forever. Poll instead, so the refresh resumes
+        // as soon as the operation ends.
+        await this.waitForOperationToFinish();
         continue;
       }
 
@@ -499,6 +507,27 @@ export class Repository implements IRemoteRepository {
 
       return;
     }
+  }
+
+  /** Resolve when no operation runs, or after a short poll, whichever first. */
+  private waitForOperationToFinish(): Promise<void> {
+    return new Promise<void>(resolve => {
+      const listener = this.onDidRunOperation(() => {
+        if (this.operations.isIdle()) {
+          listener.dispose();
+          clearInterval(poll);
+          resolve();
+        }
+      });
+
+      const poll = setInterval(() => {
+        if (this.operations.isIdle()) {
+          listener.dispose();
+          clearInterval(poll);
+          resolve();
+        }
+      }, 1000);
+    });
   }
 
   @throttle

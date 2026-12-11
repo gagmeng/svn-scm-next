@@ -242,6 +242,11 @@ export interface ICpOptions extends SpawnOptions {
    * the resulting non-zero exit as a cancellation rather than a failure.
    */
   signal?: AbortSignal;
+  /**
+   * Milliseconds before the spawned SVN process is killed and the call rejects
+   * with `ETIMEDOUT`. Defaults to 60000; pass 0 to wait indefinitely.
+   */
+  timeout?: number;
 }
 
 export interface ISvnErrorData {
