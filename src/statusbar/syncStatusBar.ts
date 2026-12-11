@@ -93,10 +93,12 @@ export class SyncStatusBar {
       text = "";
       tooltip = "Checking remote updates...";
     } else if (this.state.isOperationRunning) {
+      const running = this.repository.operations.getRunningOperations();
+      const opNames = running.map(op => op.toString()).join(", ");
       command = "";
       icon = "$(sync~spin)";
-      text = "Running";
-      tooltip = "Running...";
+      text = opNames || "Running";
+      tooltip = opNames ? `Running: ${opNames}` : "Running...";
     } else if (this.state.needCleanUp) {
       command = "svn.cleanup";
       icon = "$(alert)";

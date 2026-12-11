@@ -63,6 +63,8 @@ import { BlameProvider } from "./blameProvider";
 import { Shelve } from "./commands/shelve";
 import { Unshelve } from "./commands/unshelve";
 import { ShelveList } from "./commands/shelveList";
+import { UpdateAll } from "./commands/updateAll";
+import { CommitAll } from "./commands/commitAll";
 
 export function registerCommands(
   sourceControlManager: SourceControlManager,
@@ -133,4 +135,6 @@ export function registerCommands(
   disposables.push(new Shelve());
   disposables.push(new Unshelve());
   disposables.push(new ShelveList());
+  disposables.push(new UpdateAll());
+  disposables.push(new CommitAll());
 }

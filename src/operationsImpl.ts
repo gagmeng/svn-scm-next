@@ -33,4 +33,9 @@ export default class OperationsImpl implements IOperations {
 
     return true;
   }
+
+  /** Return the list of currently running operations (including read-only). */
+  public getRunningOperations(): Operation[] {
+    return [...this.operations.keys()];
+  }
 }

@@ -25,6 +25,7 @@ import { IsSvn18orGreater } from "./contexts/isSvn18orGreater";
 import { IsSvn110orGreater } from "./contexts/isSvn110orGreater";
 import { tempSvnFs } from "./temp_svn_fs";
 import { SvnFileSystemProvider } from "./svnFileSystemProvider";
+import { registerConfigMigration } from "./helpers/configMigration";
 
 async function init(
   extensionContext: ExtensionContext,
@@ -43,6 +44,7 @@ async function init(
   );
 
   registerCommands(sourceControlManager, disposables);
+  registerConfigMigration();
 
   disposables.push(
     sourceControlManager,

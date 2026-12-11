@@ -251,6 +251,28 @@
                 "icon": "$(list-unordered)"
             },
             {
+                "command": "svn.updateAll",
+                "title": "%command.svn.updateAll.title%",
+                "category": "SVN",
+                "icon": "$(cloud-download)"
+            },
+            {
+                "command": "svn.commitAll",
+                "title": "%command.svn.commitAll.title%",
+                "category": "SVN",
+                "icon": "$(check-all)"
+            },
+            {
+                "command": "svn.exportSettings",
+                "title": "%command.svn.exportSettings.title%",
+                "category": "SVN"
+            },
+            {
+                "command": "svn.importSettings",
+                "title": "%command.svn.importSettings.title%",
+                "category": "SVN"
+            },
+            {
                 "command": "svn.log",
                 "title": "%command.svn.log.title%",
                 "category": "SVN"

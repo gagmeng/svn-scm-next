@@ -146,7 +146,9 @@ export enum Operation {
   SwitchBranch = "SwitchBranch",
   Update = "Update",
   List = "List",
-  Blame = "Blame"
+  Blame = "Blame",
+  Shelve = "Shelve",
+  Unshelve = "Unshelve"
 }
 
 export interface ISvnResourceGroup extends SourceControlResourceGroup {
@@ -314,6 +316,7 @@ export interface IDisposable {
 export interface IOperations {
   isIdle(): boolean;
   isRunning(operation: Operation): boolean;
+  getRunningOperations(): Operation[];
 }
 
 export interface IAuth {
