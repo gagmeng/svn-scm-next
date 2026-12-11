@@ -44,6 +44,26 @@ export interface ISvnInfo {
     author: string;
     date: string;
   };
+  /**
+   * Present for conflicted working copy entries; holds the conflict artifacts
+   * that `svn info --xml` reports. A file can carry several conflicts, so the
+   * parser keeps the raw shape (single object or array).
+   */
+  conflict?: ISvnConflict | ISvnConflict[];
+}
+
+export interface ISvnConflict {
+  operation?: string;
+  type?: string;
+  prevBaseFile?: string;
+  prevWcFile?: string;
+  curBaseFile?: string;
+}
+
+export interface ISvnTextConflictInputs {
+  base: string;
+  current: string;
+  incoming: string;
 }
 
 export interface ISvnPath {
@@ -109,6 +129,7 @@ export enum Operation {
   CurrentBranch = "CurrentBranch",
   Info = "Info",
   Ignore = "Ignore",
+  Lock = "Lock",
   Log = "Log",
   Merge = "Merge",
   NewBranch = "NewBranch",
@@ -211,6 +232,16 @@ export interface ICpOptions extends SpawnOptions {
   log?: boolean;
   username?: string;
   password?: string;
+  /**
+   * Streamed raw stdout chunks. Used by progressive writers such as the log
+   * search view; the full decoded output is still returned by the call.
+   */
+  onStdout?: (chunk: Buffer) => void;
+  /**
+   * Kills the spawned SVN process when aborted. The caller is expected to treat
+   * the resulting non-zero exit as a cancellation rather than a failure.
+   */
+  signal?: AbortSignal;
 }
 
 export interface ISvnErrorData {

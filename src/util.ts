@@ -139,6 +139,7 @@ export function isReadOnly(operation: Operation): boolean {
     case Operation.Info:
     case Operation.Changes:
     case Operation.Patch:
+    case Operation.List:
       return true;
     default:
       return false;

@@ -169,6 +169,20 @@ export class Svn {
       disposables.push(toDisposable(() => ee.removeListener(name, fn)));
     };
 
+    const signal = options.signal;
+    if (signal) {
+      const abort = () => process.kill();
+
+      if (signal.aborted) {
+        abort();
+      } else {
+        signal.addEventListener("abort", abort, { once: true });
+        disposables.push(
+          toDisposable(() => signal.removeEventListener("abort", abort))
+        );
+      }
+    }
+
     const [exitCode, stdout, stderr] = await Promise.all<any>([
       new Promise<number>((resolve, reject) => {
         once(process, "error", reject);
@@ -176,7 +190,13 @@ export class Svn {
       }),
       new Promise<Buffer>(resolve => {
         const buffers: Buffer[] = [];
-        on(process.stdout as Readable, "data", (b: Buffer) => buffers.push(b));
+        const onStdout = options.onStdout;
+        on(process.stdout as Readable, "data", (b: Buffer) => {
+          buffers.push(b);
+          if (onStdout) {
+            onStdout(b);
+          }
+        });
         once(process.stdout as Readable, "close", () =>
           resolve(Buffer.concat(buffers))
         );
@@ -213,11 +233,13 @@ export class Svn {
     if (options.log !== false && stderr.length > 0) {
       const name = this.lastCwd.split(/[\\\/]+/).pop();
       const err = stderr
-        .split("\n")
-        .filter((line: string) => line)
+        .split(/\r?\n/)
+        .filter((line: string) => line.trim().length > 0)
         .map((line: string) => `[${name}]$ ${line}`)
         .join("\n");
-      this.logOutput(err);
+      if (err) {
+        this.logOutput(err + "\n");
+      }
     }
 
     if (exitCode) {
@@ -332,11 +354,13 @@ export class Svn {
     if (options.log !== false && stderr.length > 0) {
       const name = this.lastCwd.split(/[\\\/]+/).pop();
       const err = stderr
-        .split("\n")
-        .filter((line: string) => line)
+        .split(/\r?\n/)
+        .filter((line: string) => line.trim().length > 0)
         .map((line: string) => `[${name}]$ ${line}`)
         .join("\n");
-      this.logOutput(err);
+      if (err) {
+        this.logOutput(err + "\n");
+      }
     }
 
     return { exitCode, stdout, stderr };

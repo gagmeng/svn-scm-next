@@ -34,6 +34,7 @@
   "command.svn.removeUnversioned.title": "移除未版本控制的文件",
   "command.svn.renameExplorer.title": "使用 SVN 重命名",
 
+  "command.svn.openMergeEditor.title": "在合并编辑器中打开",
   "command.svn.resolve.title": "解决所选冲突",
   "command.svn.resolveAll.title": "解决所有冲突",
   "command.svn.revert.title": "还原所选文件",

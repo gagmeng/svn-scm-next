@@ -76,7 +76,7 @@ function shouldShowProgress(operation: Operation): boolean {
 export class Repository implements IRemoteRepository {
   public sourceControl: SourceControl;
   public statusBar: StatusBarCommands;
-  public historyProvider: SvnHistoryProvider;
+  public historyProvider: SvnHistoryProvider | undefined;
   public changes: ISvnResourceGroup;
   public stagedChanges: ISvnResourceGroup;
   public stagedUris: Set<string> = new Set();
@@ -243,10 +243,16 @@ export class Repository implements IRemoteRepository {
     this.sourceControl.quickDiffProvider = this;
     this.disposables.push(this.sourceControl);
 
-    // Register History Provider for SCM Graph view
-    this.historyProvider = new SvnHistoryProvider(repository);
-    this.sourceControl.historyProvider = this.historyProvider;
-    this.disposables.push(this.historyProvider);
+    // Register History Provider for SCM Graph view. This uses a proposed API,
+    // which hosts such as Cursor refuse; a failure here must not prevent the
+    // repository itself from opening, so it is isolated.
+    try {
+      this.historyProvider = new SvnHistoryProvider(repository);
+      this.sourceControl.historyProvider = this.historyProvider;
+      this.disposables.push(this.historyProvider);
+    } catch (error) {
+      console.warn("Unable to register the SCM history provider", error);
+    }
 
     this.statusBar = new StatusBarCommands(this);
     this.disposables.push(this.statusBar);
@@ -446,7 +452,7 @@ export class Repository implements IRemoteRepository {
     }
 
     // Update history provider refs (remote revision info)
-    this.historyProvider.updateRefs().catch(() => {});
+    this.historyProvider?.updateRefs().catch(() => {});
   }
 
   private onFSChange(_uri: Uri): void {
@@ -780,7 +786,7 @@ export class Repository implements IRemoteRepository {
     this.currentBranch = await this.getCurrentBranch();
 
     // Update history provider refs after model state is ready
-    this.historyProvider.updateRefs().catch(() => {});
+    this.historyProvider?.updateRefs().catch(() => {});
 
     return Promise.resolve();
   }
@@ -815,6 +821,11 @@ export class Repository implements IRemoteRepository {
 
   public provideOriginalResource(uri: Uri): Uri | undefined {
     if (uri.scheme !== "file") {
+      return;
+    }
+
+    const resource = this.getResourceFromFile(uri);
+    if (resource && resource.type === Status.UNVERSIONED) {
       return;
     }
 
@@ -868,6 +879,10 @@ export class Repository implements IRemoteRepository {
 
   public async addFiles(files: string[]) {
     return this.run(Operation.Add, () => this.repository.addFiles(files));
+  }
+
+  public async lock(files: string[], message?: string) {
+    return this.run(Operation.Lock, () => this.repository.lock(files, message));
   }
 
   public async addChangelist(files: string[], changelist: string) {
@@ -956,6 +971,12 @@ export class Repository implements IRemoteRepository {
     return this.run(Operation.Info, () => this.repository.getInfo(path));
   }
 
+  public async getTextConflictInputs(path: string) {
+    return this.run(Operation.Info, () =>
+      this.repository.getTextConflictInputs(path)
+    );
+  }
+
   public async patch(files: string[]) {
     return this.run(Operation.Patch, () => this.repository.patch(files));
   }
@@ -1002,6 +1023,16 @@ export class Repository implements IRemoteRepository {
     );
   }
 
+  public async plainLogByTextStreaming(
+    search: string,
+    onStdout: (chunk: Buffer) => void,
+    signal?: AbortSignal
+  ) {
+    return this.run(Operation.Log, () =>
+      this.repository.plainLogByTextStreaming(search, onStdout, signal)
+    );
+  }
+
   public async plainLogByTextBuffer(search: string) {
     return this.run(Operation.Log, () =>
       this.repository.plainLogByTextBuffer(search)
@@ -1012,10 +1043,11 @@ export class Repository implements IRemoteRepository {
     rfrom: string,
     rto: string,
     limit: number,
-    target?: string | Uri
+    target?: string | Uri,
+    search?: string
   ) {
     return this.run(Operation.Log, () =>
-      this.repository.log(rfrom, rto, limit, target)
+      this.repository.log(rfrom, rto, limit, target, search)
     );
   }
 

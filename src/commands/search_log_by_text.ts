@@ -1,7 +1,6 @@
 import { Command } from "./command";
 import { window, Uri, commands, ProgressLocation } from "vscode";
 import { Repository } from "../repository";
-import * as cp from "child_process";
 import { tempSvnFs } from "../temp_svn_fs";
 
 export class SearchLogByText extends Command {
@@ -23,41 +22,40 @@ export class SearchLogByText extends Command {
 
     await commands.executeCommand<void>("vscode.open", uri);
 
-    const proc = cp.spawn("svn", ["log", "--search", input], {
-      cwd: repository.workspaceRoot
-    });
-
-    let content = "";
-
-    proc.stdout.on("data", data => {
-      content += data.toString();
-
-      tempSvnFs.writeFile(uri, Buffer.from(content), {
-        create: true,
-        overwrite: true
-      });
-    });
-
-    window.withProgress(
+    return window.withProgress(
       {
         cancellable: true,
         location: ProgressLocation.Notification,
         title: "Searching Log"
       },
-      (_progress, token) => {
-        token.onCancellationRequested(() => {
-          proc.kill("SIGINT");
-        });
+      async (progress, token) => {
+        const controller = new AbortController();
+        token.onCancellationRequested(() => controller.abort());
 
-        return new Promise<void>((resolve, reject) => {
-          proc.on("exit", (code: number) => {
-            if (code === 0) {
-              resolve();
-            } else {
-              reject();
-            }
-          });
-        });
+        let content = "";
+
+        try {
+          await repository.plainLogByTextStreaming(
+            input,
+            chunk => {
+              content += chunk.toString();
+              tempSvnFs.writeFile(uri, Buffer.from(content), {
+                create: true,
+                overwrite: true
+              });
+            },
+            controller.signal
+          );
+          return true;
+        } catch (error) {
+          if (controller.signal.aborted) {
+            progress.report({ message: "Search cancelled" });
+            return false;
+          }
+
+          window.showErrorMessage(`Unable to search log: ${error}`);
+          return false;
+        }
       }
     );
   }

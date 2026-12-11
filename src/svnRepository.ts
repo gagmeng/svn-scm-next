@@ -14,7 +14,8 @@ import {
   ISvnPathChange,
   ISvnPath,
   ISvnListItem,
-  ISvnBlameInfo
+  ISvnBlameInfo,
+  ISvnTextConflictInputs
 } from "./common/types";
 import { sequentialize } from "./decorators";
 import * as encodeUtil from "./encoding";
@@ -22,7 +23,7 @@ import { exists, writeFile, stat, readdir } from "./fs";
 import { getBranchName } from "./helpers/branch";
 import { configuration } from "./helpers/configuration";
 import { runHook } from "./helpers/hooks";
-import { parseInfoXml } from "./parser/infoParser";
+import { getTextConflictInputs, parseInfoXml } from "./parser/infoParser";
 import { parseSvnList } from "./parser/listParser";
 import { parseSvnLog } from "./parser/logParser";
 import { parseStatusXml } from "./parser/statusParser";
@@ -1004,6 +1005,26 @@ export class Repository {
     return result.stdout;
   }
 
+  /**
+   * Run `svn log --search` through the configured SVN executable, streaming
+   * stdout chunks to the caller so the log view can fill in progressively.
+   *
+   * The previous implementation spawned a bare `svn` from PATH, which bypassed
+   * the configured svn.path setting and dropped the stored credentials.
+   */
+  public async plainLogByTextStreaming(
+    search: string,
+    onStdout: (chunk: Buffer) => void,
+    signal?: AbortSignal
+  ) {
+    const result = await this.exec(["log", "--search", search], {
+      onStdout,
+      signal
+    });
+
+    return result.stdout;
+  }
+
   public async plainLogByTextBuffer(search: string) {
     const result = await this.execBuffer(["log", "--search", search]);
 
@@ -1014,7 +1035,8 @@ export class Repository {
     rfrom: string,
     rto: string,
     limit: number,
-    target?: string | Uri
+    target?: string | Uri,
+    search?: string
   ): Promise<ISvnLogEntry[]> {
     const args = [
       "log",
@@ -1024,6 +1046,14 @@ export class Repository {
       "--xml",
       "-v"
     ];
+
+    // svn log --search filters author, message and changed paths server side
+    // (SVN 1.8+). Filtering in the client would break paging: a page would come
+    // back short and look like the end of history.
+    if (search) {
+      args.push("--search", search);
+    }
+
     if (target !== undefined) {
       args.push(
         fixPegRevision(target instanceof Uri ? target.toString(true) : target)
@@ -1156,5 +1186,21 @@ export class Repository {
     const result = await this.exec(args);
 
     return result.stdout;
+  }
+
+  public async lock(files: string[], message: string = "Locking for changes") {
+    files = files.map(file => this.removeAbsolutePath(file));
+    const args = ["lock", "-m", message, ...files];
+    return this.exec(args);
+  }
+
+  public async getTextConflictInputs(
+    file: string
+  ): Promise<ISvnTextConflictInputs | undefined> {
+    const target = this.removeAbsolutePath(file);
+    // Bypass the info cache: conflict artifacts change while the user resolves
+    // the file, so a cached snapshot would point at stale .mine/.rN files.
+    const result = await this.exec(["info", "--xml", target]);
+    return getTextConflictInputs(await parseInfoXml(result.stdout));
   }
 }
