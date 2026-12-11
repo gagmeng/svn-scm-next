@@ -251,7 +251,8 @@ export class SourceControlManager implements IDisposable {
       .filter(
         repository =>
           !(workspace.workspaceFolders || []).some(f =>
-            repository!.repository.workspaceRoot.startsWith(f.uri.fsPath)
+            // Plain startsWith would treat "C:\wc2" as inside "C:\wc".
+            isDescendant(f.uri.fsPath, repository!.repository.workspaceRoot)
           )
       ) as IOpenRepository[];
 
@@ -497,9 +498,17 @@ export class SourceControlManager implements IDisposable {
       throw new Error("There are no available repositories");
     }
 
+    // Workspaces often contain several checkouts with the same folder name
+    // (trunk, branches/x, ...); show enough of the path to tell them apart.
     const picks: any[] = this.repositories.map(repository => {
+      const base = path.basename(repository.root);
+      // Different repositories may share a basename; only then show the path.
+      const duplicated =
+        this.repositories.filter(r => path.basename(r.root) === base).length > 1;
+
       return {
-        label: path.basename(repository.root),
+        label: base,
+        description: duplicated ? repository.root : undefined,
         repository
       };
     });

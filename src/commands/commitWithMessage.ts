@@ -55,14 +55,18 @@ export class CommitWithMessage extends Command {
     });
 
     try {
-      // Remove committed files from staged BEFORE commit
-      // to avoid updateModelState() running with stale stagedUris
+      const result = await repository.commitFiles(message, filePaths);
+
+      // Only forget the staged entries once the commit actually succeeded:
+      // deleting them before the commit would throw away the user's selection
+      // when it fails (bad auth, a hook rejecting the commit, a conflict), so
+      // the retry needs everything re-staged by hand.
       for (const state of resourceStates) {
         repository.stagedUris.delete(state.resourceUri.fsPath);
       }
       repository.saveStagedUris();
+      await repository.updateModelState();
 
-      const result = await repository.commitFiles(message, filePaths);
       window.showInformationMessage(result);
       repository.inputBox.value = "";
     } catch (error: unknown) {

@@ -454,7 +454,12 @@ export class Repository implements IRemoteRepository {
     );
 
     if (updateFreq) {
-      this.run(Operation.StatusRemote);
+      // `run` rejects when the repository is not idle or the scan fails; this
+      // is a background poll, so surface nothing but never leave the rejection
+      // unhandled (it becomes an "unhandled rejection" in the extension host).
+      this.run(Operation.StatusRemote).catch(error =>
+        console.warn("SVN: remote change check failed", error)
+      );
     }
 
     // Update history provider refs (remote revision info)
@@ -746,8 +751,16 @@ export class Repository implements IRemoteRepository {
       }
     }
 
-    // Clean up stagedUris for files no longer in changes
+    // Clean up stagedUris for files no longer tracked as changes. Files in a
+    // changelist are reported under `changelists` instead of `changes`, so they
+    // must count as still present: otherwise staging a file and then putting it
+    // in a changelist would silently drop the staged state.
     const allChangesPaths = new Set(changes.map(r => r.resourceUri.fsPath));
+    changelists.forEach(group =>
+      group.forEach(resource =>
+        allChangesPaths.add(resource.resourceUri.fsPath)
+      )
+    );
     let stagedChanged = false;
     for (const uri of this.stagedUris) {
       if (!allChangesPaths.has(uri)) {
@@ -843,7 +856,11 @@ export class Repository implements IRemoteRepository {
       uri = Uri.file(uri);
     }
 
+    // A staged resource lives in `stagedChanges`, not in `changes`, so it must
+    // be looked up there too: otherwise commands opened from the editor (or
+    // from the file's context menu) cannot find a staged file at all.
     const groups = [
+      this.stagedChanges,
       this.changes,
       this.conflicts,
       this.unversioned,

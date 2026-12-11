@@ -104,7 +104,18 @@ export abstract class Command implements Disposable {
         "svn.getSourceControlManager",
         ""
       )) as SourceControlManager;
-      const repository = sourceControlManager.getRepository(args[0]);
+
+      // SCM commands receive resource states, not URIs; resolve the owning
+      // repository from the resource so a multi-repository workspace does not
+      // fall back to "pick one" (and can never pick the wrong one silently).
+      const first = args[0];
+      const hint =
+        first instanceof Uri
+          ? first
+          : first && first.resourceUri instanceof Uri
+            ? first.resourceUri
+            : first;
+      const repository = sourceControlManager.getRepository(hint);
       let repositoryPromise;
 
       if (repository) {
