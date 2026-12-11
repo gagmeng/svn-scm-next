@@ -1188,6 +1188,32 @@ export class Repository implements IRemoteRepository {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Shelve / Unshelve
+  // ---------------------------------------------------------------------------
+
+  public async shelve(
+    name: string,
+    files: string[],
+    message?: string
+  ): Promise<string> {
+    return this.run(Operation.Revert, () =>
+      this.repository.shelve(name, files, message)
+    );
+  }
+
+  public async unshelve(name: string): Promise<string> {
+    return this.run(Operation.Update, () => this.repository.unshelve(name));
+  }
+
+  public async listShelves(): Promise<string[]> {
+    return this.run(Operation.Info, () => this.repository.listShelves());
+  }
+
+  public async dropShelve(name: string): Promise<string> {
+    return this.run(Operation.Remove, () => this.repository.dropShelve(name));
+  }
+
   public getPathNormalizer(): PathNormalizer {
     return new PathNormalizer(this.repository.info);
   }

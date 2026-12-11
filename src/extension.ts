@@ -22,6 +22,7 @@ import { BranchChangesProvider } from "./historyView/branchChangesProvider";
 import { IncomingChangesProvider } from "./historyView/incomingChangesProvider";
 import { IsSvn19orGreater } from "./contexts/isSvn19orGreater";
 import { IsSvn18orGreater } from "./contexts/isSvn18orGreater";
+import { IsSvn110orGreater } from "./contexts/isSvn110orGreater";
 import { tempSvnFs } from "./temp_svn_fs";
 import { SvnFileSystemProvider } from "./svnFileSystemProvider";
 
@@ -53,7 +54,8 @@ async function init(
     new CheckActiveEditor(sourceControlManager),
     new OpenRepositoryCount(sourceControlManager),
     new IsSvn18orGreater(info.version),
-    new IsSvn19orGreater(info.version)
+    new IsSvn19orGreater(info.version),
+    new IsSvn110orGreater(info.version)
   );
 
   outputChannel.appendLine(`Using svn "${info.version}" from "${info.path}"`);

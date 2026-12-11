@@ -1220,4 +1220,48 @@ export class Repository {
     const result = await this.exec(["info", "--xml", target]);
     return getTextConflictInputs(await parseInfoXml(result.stdout));
   }
+
+  // ---------------------------------------------------------------------------
+  // Shelve / Unshelve (SVN 1.10+)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Shelve the given files under a name, with an optional log message.
+   * The working copy changes are reverted after shelving.
+   */
+  public async shelve(
+    name: string,
+    files: string[],
+    message?: string
+  ): Promise<string> {
+    const relativeFiles = files.map(file => this.removeAbsolutePath(file));
+    const args = ["shelve", name, ...relativeFiles];
+    if (message) {
+      args.push("-m", message);
+    }
+    const result = await this.exec(args);
+    return result.stdout;
+  }
+
+  /** Restore a previously shelved change set into the working copy. */
+  public async unshelve(name: string): Promise<string> {
+    const result = await this.exec(["unshelve", name]);
+    this.resetInfoCache();
+    return result.stdout;
+  }
+
+  /** List all shelved change sets. Returns one name per line. */
+  public async listShelves(): Promise<string[]> {
+    const result = await this.exec(["shelve", "--list"]);
+    return result.stdout
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line.length > 0);
+  }
+
+  /** Permanently delete a shelved change set. */
+  public async dropShelve(name: string): Promise<string> {
+    const result = await this.exec(["shelve", "--delete", name]);
+    return result.stdout;
+  }
 }

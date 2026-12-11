@@ -233,6 +233,24 @@
                 "icon": "$(remove)"
             },
             {
+                "command": "svn.shelve",
+                "title": "%command.svn.shelve.title%",
+                "category": "SVN",
+                "icon": "$(archive)"
+            },
+            {
+                "command": "svn.unshelve",
+                "title": "%command.svn.unshelve.title%",
+                "category": "SVN",
+                "icon": "$(unarchive)"
+            },
+            {
+                "command": "svn.shelveList",
+                "title": "%command.svn.shelveList.title%",
+                "category": "SVN",
+                "icon": "$(list-unordered)"
+            },
+            {
                 "command": "svn.log",
                 "title": "%command.svn.log.title%",
                 "category": "SVN"
@@ -718,6 +736,14 @@
                 {
                     "command": "svn.patchChangeList",
                     "when": "config.svn.enabled && scmProvider == svn"
+                },
+                {
+                    "command": "svn.unshelve",
+                    "when": "config.svn.enabled && scmProvider == svn && isSvn110orGreater"
+                },
+                {
+                    "command": "svn.shelveList",
+                    "when": "config.svn.enabled && scmProvider == svn && isSvn110orGreater"
                 }
             ],
             "scm/sourceControl": [
@@ -747,6 +773,11 @@
                     "command": "svn.unstageAll",
                     "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup == staged",
                     "group": "inline"
+                },
+                {
+                    "command": "svn.shelve",
+                    "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup == changes && isSvn110orGreater",
+                    "group": "navigation"
                 }
             ],
             "scm/resourceState/context": [
@@ -958,6 +989,11 @@
                     "type": "boolean",
                     "description": "%configuration.svn.commit.checkEmptyMessage.description%",
                     "default": true
+                },
+                "svn.commit.template": {
+                    "type": "string",
+                    "description": "%configuration.svn.commit.template.description%",
+                    "default": ""
                 },
                 "svn.conflicts.autoResolve": {
                     "type": "boolean",

@@ -70,7 +70,9 @@ export class SyncStatusBar {
   private onModelChange(): void {
     this.state = {
       ...this.state,
-      remoteChangedFiles: this.repository.remoteChangedFiles
+      remoteChangedFiles: this.repository.remoteChangedFiles,
+      needCleanUp: this.repository.needCleanUp,
+      isIncomplete: this.repository.isIncomplete
     };
   }
 

@@ -3,6 +3,7 @@ import * as crypto from "crypto";
 import { commands, Uri, ViewColumn, WebviewPanel, window, l10n } from "vscode";
 import { SourceControlManager } from "./source_control_manager";
 import { configuration } from "./helpers/configuration";
+import { readFile } from "./fs";
 
 export function noChangesToCommit() {
   return window.showInformationMessage("There are no changes to commit.");
@@ -261,11 +262,42 @@ async function showCommitInput(message?: string, filePaths?: string[]) {
   return promise;
 }
 
+/**
+ * Resolve the commit template, if configured.
+ *
+ * `svn.commit.template` accepts either an inline string or a `file://` URI
+ * pointing at a template file. The template is only used when the input box
+ * is empty, so it never overwrites a message the user already typed.
+ */
+async function resolveCommitTemplate(): Promise<string | undefined> {
+  const template = configuration.get<string>("commit.template");
+  if (!template) {
+    return undefined;
+  }
+
+  if (template.startsWith("file://")) {
+    try {
+      const filePath = Uri.parse(template).fsPath;
+      return await readFile(filePath, { encoding: "utf8" });
+    } catch (error) {
+      console.warn("SVN: unable to read commit template file", error);
+      return undefined;
+    }
+  }
+
+  return template;
+}
+
 export async function inputCommitMessage(
   message?: string,
   promptNew: boolean = true,
   filePaths?: string[]
 ): Promise<string | undefined> {
+  // Pre-fill from the commit template when the input box is empty.
+  if (!message) {
+    message = await resolveCommitTemplate();
+  }
+
   if (promptNew) {
     message = await showCommitInput(message, filePaths);
   }
