@@ -139,16 +139,31 @@ export class SvnHistoryProvider implements Disposable {
 
   private disposables: Disposable[] = [];
 
+  /**
+   * The copy-revision command is contributed by the extension, but every open
+   * repository builds its own history provider. Registering it from each
+   * provider would throw "command already exists" as soon as a second
+   * repository is opened, so register it once for the whole extension.
+   */
+  private static copyRevisionCommandRegistered = false;
+
+  private static registerCopyRevisionCommand(): void {
+    if (SvnHistoryProvider.copyRevisionCommandRegistered) {
+      return;
+    }
+
+    commands.registerCommand(
+      "svn.copyRevisionToClipboard",
+      async (revision: string) => {
+        await env.clipboard.writeText(revision);
+      }
+    );
+    SvnHistoryProvider.copyRevisionCommandRegistered = true;
+  }
+
   constructor(private repository: BaseRepository) {
     // Register command to copy revision to clipboard (used in hover tooltips)
-    this.disposables.push(
-      commands.registerCommand(
-        "svn.copyRevisionToClipboard",
-        async (revision: string) => {
-          await env.clipboard.writeText(revision);
-        }
-      )
-    );
+    SvnHistoryProvider.registerCopyRevisionCommand();
     this.updateRefs().catch(() => {});
   }
 

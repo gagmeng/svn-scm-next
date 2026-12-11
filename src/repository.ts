@@ -76,7 +76,7 @@ function shouldShowProgress(operation: Operation): boolean {
 export class Repository implements IRemoteRepository {
   public sourceControl: SourceControl;
   public statusBar: StatusBarCommands;
-  public historyProvider: SvnHistoryProvider;
+  public historyProvider: SvnHistoryProvider | undefined;
   public changes: ISvnResourceGroup;
   public stagedChanges: ISvnResourceGroup;
   public stagedUris: Set<string> = new Set();
@@ -243,10 +243,16 @@ export class Repository implements IRemoteRepository {
     this.sourceControl.quickDiffProvider = this;
     this.disposables.push(this.sourceControl);
 
-    // Register History Provider for SCM Graph view
-    this.historyProvider = new SvnHistoryProvider(repository);
-    this.sourceControl.historyProvider = this.historyProvider;
-    this.disposables.push(this.historyProvider);
+    // Register History Provider for SCM Graph view. This uses a proposed API,
+    // which hosts such as Cursor refuse; a failure here must not prevent the
+    // repository itself from opening, so it is isolated.
+    try {
+      this.historyProvider = new SvnHistoryProvider(repository);
+      this.sourceControl.historyProvider = this.historyProvider;
+      this.disposables.push(this.historyProvider);
+    } catch (error) {
+      console.warn("Unable to register the SCM history provider", error);
+    }
 
     this.statusBar = new StatusBarCommands(this);
     this.disposables.push(this.statusBar);
@@ -446,7 +452,7 @@ export class Repository implements IRemoteRepository {
     }
 
     // Update history provider refs (remote revision info)
-    this.historyProvider.updateRefs().catch(() => {});
+    this.historyProvider?.updateRefs().catch(() => {});
   }
 
   private onFSChange(_uri: Uri): void {
@@ -780,7 +786,7 @@ export class Repository implements IRemoteRepository {
     this.currentBranch = await this.getCurrentBranch();
 
     // Update history provider refs after model state is ready
-    this.historyProvider.updateRefs().catch(() => {});
+    this.historyProvider?.updateRefs().catch(() => {});
 
     return Promise.resolve();
   }

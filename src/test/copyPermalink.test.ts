@@ -11,6 +11,7 @@ suite("Copy Permalink Tests", () => {
   let repoUri: Uri;
   let checkoutDir: Uri;
   let sourceControlManager: SourceControlManager;
+  let repository: Repository;
   let testFilePath: string;
 
   suiteSetup(async function() {
@@ -34,12 +35,10 @@ suite("Copy Permalink Tests", () => {
     testFilePath = path.join(checkoutDir.fsPath, "test_permalink.txt");
     fs.writeFileSync(testFilePath, "test content for permalink");
 
-    const repository = sourceControlManager.getRepository(
-      checkoutDir
-    ) as Repository;
+    repository = sourceControlManager.getRepository(checkoutDir) as Repository;
 
     await commands.executeCommand("svn.refresh");
-    
+
     const resource = repository.unversioned.resourceStates.find(
       r => r.resourceUri.fsPath === testFilePath
     );
@@ -47,9 +46,18 @@ suite("Copy Permalink Tests", () => {
       await commands.executeCommand("svn.add", resource);
     }
 
-    repository.inputBox.value = "Add test file for permalink";
-    await commands.executeCommand("svn.commitWithMessage");
+    // Commit the file directly: `svn.commitWithMessage` only commits staged
+    // changes and opens an input box, neither of which this suite drives.
+    await repository.commitFiles("Add test file for permalink", [
+      testFilePath
+    ]);
     await timeout(1000);
+
+    const committed = await repository.getInfo(testFilePath);
+    assert.ok(
+      committed && committed.commit && committed.commit.revision,
+      "the test file should be committed before testing permalinks"
+    );
   });
 
   suiteTeardown(() => {
@@ -74,10 +82,19 @@ suite("Copy Permalink Tests", () => {
       const copiedText = await clipboard.readText();
 
       assert.ok(copiedText, "Clipboard should not be empty");
-      
-      const expectedPattern = /^file:\/\/\/tmp\/svn_server_-[^/]+\/trunk\/test_permalink\.txt\?p=2&r=2$/;
-      assert.ok(expectedPattern.test(copiedText), `Permalink should match expected format: ${copiedText}`);
-      
+
+      // Build the expectation from `svn info` rather than a hard-coded path:
+      // the server and checkout live in the OS temp directory (whose name is
+      // generated per run and differs between /tmp and %TEMP%), and the
+      // permalink must point at the repository URL, not the checkout.
+      const info = await repository.getInfo(testFilePath);
+      const expected = `${info.url}?p=${info.commit.revision}&r=${info.commit.revision}`;
+      assert.strictEqual(
+        copiedText,
+        expected,
+        `Permalink should be ${expected}, got ${copiedText}`
+      );
+
       console.log(`✓ Permalink copied successfully: ${copiedText}`);
     }
   });
