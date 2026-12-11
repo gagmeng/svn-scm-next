@@ -1037,10 +1037,11 @@ export class Repository implements IRemoteRepository {
     rfrom: string,
     rto: string,
     limit: number,
-    target?: string | Uri
+    target?: string | Uri,
+    search?: string
   ) {
     return this.run(Operation.Log, () =>
-      this.repository.log(rfrom, rto, limit, target)
+      this.repository.log(rfrom, rto, limit, target, search)
     );
   }
 

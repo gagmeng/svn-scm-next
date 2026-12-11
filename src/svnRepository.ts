@@ -1035,7 +1035,8 @@ export class Repository {
     rfrom: string,
     rto: string,
     limit: number,
-    target?: string | Uri
+    target?: string | Uri,
+    search?: string
   ): Promise<ISvnLogEntry[]> {
     const args = [
       "log",
@@ -1045,6 +1046,14 @@ export class Repository {
       "--xml",
       "-v"
     ];
+
+    // svn log --search filters author, message and changed paths server side
+    // (SVN 1.8+). Filtering in the client would break paging: a page would come
+    // back short and look like the end of history.
+    if (search) {
+      args.push("--search", search);
+    }
+
     if (target !== undefined) {
       args.push(
         fixPegRevision(target instanceof Uri ? target.toString(true) : target)

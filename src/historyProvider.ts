@@ -228,6 +228,7 @@ export class SvnHistoryProvider implements Disposable {
 
     const limit = typeof options.limit === "number" ? options.limit : 50;
     const skip = options.skip ?? 0;
+    const filterText = options.filterText?.trim();
 
     // SVN log does not support --skip, so we request (skip + limit) entries
     // and return only the last `limit` entries to ensure parentIds continuity.
@@ -236,7 +237,16 @@ export class SvnHistoryProvider implements Disposable {
     // exist when opening a subfolder with non-contiguous revisions).
     const totalNeeded = skip + limit + 1;
 
-    const entries = await this.repository.log("HEAD", "1", totalNeeded);
+    // Let SVN filter instead of trimming the returned page: a client-side
+    // filter would shrink the page and make a filtered search look finished
+    // while matching revisions still exist deeper in history.
+    const entries = await this.repository.log(
+      "HEAD",
+      "1",
+      totalNeeded,
+      undefined,
+      filterText
+    );
 
     // Take only the entries for the current page (skip the first `skip` entries)
     const pageEntries = entries.slice(skip, skip + limit);
