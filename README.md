@@ -21,6 +21,8 @@ Each hook entry has:
 - **`hook`** — Timing + command name, e.g., `preAdd`, `postAdd`, `preRemove`, `postRemove`, `preCommit`, `postCommit`, `preRevert`, `postRevert`, `preUpdate`, `postUpdate`
 - **`command`** — The shell command to execute. Supports variable substitution.
 
+**Abort behavior:** A `preCommit` hook that exits with a non-zero code will **cancel the commit** and show the hook output as an error. All other hooks log failures but do not interrupt the operation.
+
 **Supported Variables:**
 
 | Variable | Description |
@@ -114,6 +116,74 @@ Remote changes are shown in a dedicated **Incoming Changes** tree view under the
 - **Pull individual files** — Update selected incoming changes without a full `svn update`
 - **Refresh** — Manually refresh incoming changes
 
+### 10. Shelve / Unshelve (SVN 1.10+)
+
+Shelve your working copy changes and restore them later, similar to Git's stash.
+
+**Commands:**
+
+- `SVN: Shelve Changes` — Shelve selected files with a name and optional message
+- `SVN: Unshelve Changes` — Restore a previously shelved change set
+- `SVN: Manage Shelves` — List, restore, or permanently delete shelves
+
+**Requirements:** SVN 1.10 or later. Commands are hidden automatically on older versions.
+
+### 11. Commit Template
+
+Pre-fill the commit message input box with a template when it's empty.
+
+**Setting:** `svn.commit.template`
+
+- Inline text: `"fix: "` or `"[JIRA-123] "`
+- File reference: `"file:///C:/templates/commit-template.txt"`
+
+### 12. Pre-commit Checks
+
+The `preCommit` hook can now **abort** a commit. If the hook command exits with a non-zero code, the commit is cancelled and the hook output is shown as an error.
+
+**Example (run lint before commit):**
+```json
+"svn.hooks.commands": [
+    {
+        "hook": "preCommit",
+        "command": "npm run lint"
+    }
+]
+```
+
+### 13. Working Copy Health Check
+
+The status bar now shows warnings when the working copy needs attention:
+
+- **Need cleanup** — Click to run `svn cleanup`
+- **Incomplete** — Click to run `svn update` and finish checkout
+
+### 14. Multi-repository Batch Operations
+
+Workspaces with multiple SVN checkouts can now be updated or committed in one step.
+
+**Commands:**
+
+- `SVN: Update All Repositories` — Run `svn update` on every open repository
+- `SVN: Commit All Staged Changes` — Commit staged files across all repositories with a single message
+
+### 15. Operation Queue Visibility
+
+The status bar shows the name of the currently running operation (e.g., `Commit`, `Update`, `Status`) instead of a generic spinner.
+
+### 16. Changelist Drag & Drop
+
+Drag files from the **Changes** group and drop them onto a **Changelist** group to assign them. Uses VS Code's proposed drag-and-drop API; silently disabled on hosts without support.
+
+### 17. Settings Export / Import
+
+Backup or migrate your SVN extension settings.
+
+**Commands:**
+
+- `SVN: Export SVN Settings` — Save all `svn.*` settings to a JSON file
+- `SVN: Import SVN Settings` — Load settings from a JSON file
+
 ---
 
 ![GitHub Workflow Status (with branch)](https://img.shields.io/github/actions/workflow/status/NavAI-B/svn-scm/main.yml?branch=master)
@@ -196,6 +266,9 @@ Here are all of the extension settings with their default values. To change any 
 
   // Check empty message before commit
   "svn.commit.checkEmptyMessage": true,
+
+  // Commit message template. Inline text or a file:// URI pointing at a template file. Only used when the commit input box is empty.
+  "svn.commit.template": "",
 
   // Set file to status resolved after fix conflicts
   "svn.conflicts.autoResolve": null,
@@ -318,7 +391,10 @@ Here are all of the extension settings with their default values. To change any 
   "svn.sourceControl.ignoreOnStatusCount": ["ignore-on-commit"],
 
   // Set to ignore externals definitions on update (add --ignore-externals)
-  "svn.update.ignoreExternals": true
+  "svn.update.ignoreExternals": true,
+
+  // Custom hooks for SVN commands. preCommit hooks that exit with a non-zero code will abort the commit.
+  "svn.hooks.commands": []
 }
 ```
 <!--end-settings-->
