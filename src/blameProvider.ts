@@ -40,6 +40,14 @@ const BLAME_COLORS = [
   "rgba(206, 147, 216, 0.08)" // Purple Light
 ];
 
+/**
+ * Above this line count the per-revision color decorations are skipped.
+ * Each revision group creates its own TextEditorDecorationType; on a 10k-line
+ * file with hundreds of revisions that means hundreds of decoration types and
+ * tens of thousands of DecorationOptions, which visibly stalls the editor.
+ */
+const BLAME_COLOR_LINE_LIMIT = 5000;
+
 interface BlameSession {
   documentUri: Uri; // The svn:// URI of the blame document, used to re-find the editor
   blameData: ISvnBlameInfo[];
@@ -382,39 +390,45 @@ export class BlameProvider implements Disposable {
       editor.setDecorations(sepDecoType, sepDecorations);
 
       // --- Decoration 4: Line color by revision group ---
-      const revisionColorMap = new Map<string, number>();
-      let colorIndex = 0;
-      for (const info of blameData) {
-        const key = info.revision ?? "unknown";
-        if (!revisionColorMap.has(key)) {
-          revisionColorMap.set(key, colorIndex % BLAME_COLORS.length);
-          colorIndex++;
+      // Skipped for very large files: each revision group allocates its own
+      // decoration type, which does not scale to thousands of lines.
+      if (blameData.length <= BLAME_COLOR_LINE_LIMIT) {
+        const revisionColorMap = new Map<string, number>();
+        let colorIndex = 0;
+        for (const info of blameData) {
+          const key = info.revision ?? "unknown";
+          if (!revisionColorMap.has(key)) {
+            revisionColorMap.set(key, colorIndex % BLAME_COLORS.length);
+            colorIndex++;
+          }
         }
-      }
 
-      const revisionLines = new Map<string, { lines: number[] }>();
-      for (let i = 0; i < blameData.length; i++) {
-        const key = blameData[i].revision ?? "unknown";
-        if (!revisionLines.has(key)) {
-          revisionLines.set(key, { lines: [] });
+        const revisionLines = new Map<string, { lines: number[] }>();
+        for (let i = 0; i < blameData.length; i++) {
+          const key = blameData[i].revision ?? "unknown";
+          if (!revisionLines.has(key)) {
+            revisionLines.set(key, { lines: [] });
+          }
+          revisionLines.get(key)!.lines.push(i);
         }
-        revisionLines.get(key)!.lines.push(i);
-      }
 
-      for (const [revision, data] of revisionLines) {
-        const colorIdx = revisionColorMap.get(revision) ?? 0;
-        const color = BLAME_COLORS[colorIdx];
+        for (const [revision, data] of revisionLines) {
+          const colorIdx = revisionColorMap.get(revision) ?? 0;
+          const color = BLAME_COLORS[colorIdx];
 
-        const colorDecoType = window.createTextEditorDecorationType({
-          isWholeLine: true,
-          backgroundColor: color
-        });
-        session.decorationTypes.set(`__color_${revision}__`, colorDecoType);
+          const colorDecoType = window.createTextEditorDecorationType({
+            isWholeLine: true,
+            backgroundColor: color
+          });
+          session.decorationTypes.set(`__color_${revision}__`, colorDecoType);
 
-        const colorDecorations: DecorationOptions[] = data.lines.map(line => ({
-          range: new Range(line, 0, line, 0)
-        }));
-        editor.setDecorations(colorDecoType, colorDecorations);
+          const colorDecorations: DecorationOptions[] = data.lines.map(
+            line => ({
+              range: new Range(line, 0, line, 0)
+            })
+          );
+          editor.setDecorations(colorDecoType, colorDecorations);
+        }
       }
 
       session.ready = true;
@@ -477,25 +491,27 @@ export class BlameProvider implements Disposable {
       editor.setDecorations(sepDecoType, sepDecorations);
     }
 
-    // Re-apply color decorations
-    const revisionLines = new Map<string, number[]>();
-    for (let i = 0; i < blameData.length; i++) {
-      const key = blameData[i].revision ?? "unknown";
-      if (!revisionLines.has(key)) {
-        revisionLines.set(key, []);
+    // Re-apply color decorations (skipped for large files, same as applyDecorations)
+    if (blameData.length <= BLAME_COLOR_LINE_LIMIT) {
+      const revisionLines = new Map<string, number[]>();
+      for (let i = 0; i < blameData.length; i++) {
+        const key = blameData[i].revision ?? "unknown";
+        if (!revisionLines.has(key)) {
+          revisionLines.set(key, []);
+        }
+        revisionLines.get(key)!.push(i);
       }
-      revisionLines.get(key)!.push(i);
-    }
 
-    for (const [revision, lines] of revisionLines) {
-      const colorDecoType = session.decorationTypes.get(
-        `__color_${revision}__`
-      );
-      if (colorDecoType) {
-        const colorDecorations: DecorationOptions[] = lines.map(line => ({
-          range: new Range(line, 0, line, 0)
-        }));
-        editor.setDecorations(colorDecoType, colorDecorations);
+      for (const [revision, lines] of revisionLines) {
+        const colorDecoType = session.decorationTypes.get(
+          `__color_${revision}__`
+        );
+        if (colorDecoType) {
+          const colorDecorations: DecorationOptions[] = lines.map(line => ({
+            range: new Range(line, 0, line, 0)
+          }));
+          editor.setDecorations(colorDecoType, colorDecorations);
+        }
       }
     }
   }

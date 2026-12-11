@@ -27,6 +27,13 @@ import {
 const THREE_MINUTES = 1000 * 60 * 3;
 const FIVE_MINUTES = 1000 * 60 * 5;
 
+/**
+ * Hard cap on cached virtual documents. The time-based cleanup runs every five
+ * minutes, but a user scrolling through a long history can open hundreds of
+ * diff editors in that window; without a size cap the cache grows unbounded.
+ */
+const MAX_CACHE_SIZE = 1000;
+
 interface CacheRow {
   uri: Uri;
   timestamp: number;
@@ -204,6 +211,26 @@ export class SvnFileSystemProvider implements FileSystemProvider, Disposable {
         cache.set(row.uri.toString(), row);
       } else {
         // TODO: should fire delete events?
+      }
+    }
+
+    // LRU eviction: if the time-based pass still left too many entries, drop
+    // the oldest ones. Open documents are never evicted.
+    if (cache.size > MAX_CACHE_SIZE) {
+      const sorted = [...cache.values()].sort(
+        (a, b) => a.timestamp - b.timestamp
+      );
+      for (const row of sorted) {
+        if (cache.size <= MAX_CACHE_SIZE) {
+          break;
+        }
+        const { fsPath } = fromSvnUri(row.uri);
+        const isOpen = workspace.textDocuments
+          .filter(d => d.uri.scheme === "file")
+          .some(d => pathEquals(d.uri.fsPath, fsPath));
+        if (!isOpen) {
+          cache.delete(row.uri.toString());
+        }
       }
     }
 

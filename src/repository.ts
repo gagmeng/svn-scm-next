@@ -198,9 +198,22 @@ export class Repository implements IRemoteRepository {
     return `svn.stagedUris.${this.repository.workspaceRoot}`;
   }
 
+  /**
+   * Normalize a file path for use as a staged-set key.
+   *
+   * Windows paths are case-insensitive: the same file can arrive as
+   * `C:\wc\Foo.ts` from the explorer and `c:\wc\foo.ts` from a CLI invocation.
+   * Without normalization the staged state would silently drop when the
+   * casing changes between sessions.
+   */
+  public normalizeStageKey(fsPath: string): string {
+    return process.platform === "win32" ? fsPath.toLowerCase() : fsPath;
+  }
+
   private loadStagedUris(): Set<string> {
     const stored = this.workspaceState.get<string[]>(this.stagedStateKey, []);
-    return new Set(stored);
+    // Migrate keys written before case normalization was introduced.
+    return new Set(stored.map(k => this.normalizeStageKey(k)));
   }
 
   public saveStagedUris() {
@@ -744,7 +757,9 @@ export class Repository implements IRemoteRepository {
     const staged: Resource[] = [];
     const unstaged: Resource[] = [];
     for (const resource of changes) {
-      if (this.stagedUris.has(resource.resourceUri.fsPath)) {
+      if (
+        this.stagedUris.has(this.normalizeStageKey(resource.resourceUri.fsPath))
+      ) {
         staged.push(resource);
       } else {
         unstaged.push(resource);
@@ -755,10 +770,12 @@ export class Repository implements IRemoteRepository {
     // changelist are reported under `changelists` instead of `changes`, so they
     // must count as still present: otherwise staging a file and then putting it
     // in a changelist would silently drop the staged state.
-    const allChangesPaths = new Set(changes.map(r => r.resourceUri.fsPath));
+    const allChangesPaths = new Set(
+      changes.map(r => this.normalizeStageKey(r.resourceUri.fsPath))
+    );
     changelists.forEach(group =>
       group.forEach(resource =>
-        allChangesPaths.add(resource.resourceUri.fsPath)
+        allChangesPaths.add(this.normalizeStageKey(resource.resourceUri.fsPath))
       )
     );
     let stagedChanged = false;
@@ -811,6 +828,10 @@ export class Repository implements IRemoteRepository {
 
     // Recreate unversioned group to move after changelists
     if (prevChangelistsSize !== this.changelists.size) {
+      // Clear the resource list before disposing: the old Resource objects may
+      // still be referenced by open editors or diff views, and disposing the
+      // group with a live list would leave dangling references in the SCM view.
+      this.unversioned.resourceStates = [];
       this.unversioned.dispose();
 
       this.unversioned = this.sourceControl.createResourceGroup(
@@ -1319,6 +1340,11 @@ export class Repository implements IRemoteRepository {
   ): Promise<T> {
     let attempt = 0;
     let accounts: IStoredAuth[] = [];
+    // Bound the interactive auth prompts: a user who keeps entering wrong
+    // credentials would otherwise loop forever, and a script driving the
+    // extension host would hang indefinitely.
+    let authPromptCount = 0;
+    const MAX_AUTH_PROMPTS = 3;
 
     while (true) {
       try {
@@ -1351,8 +1377,9 @@ export class Repository implements IRemoteRepository {
           }
         } else if (
           svnErr.svnErrorCode === svnErrorCodes.AuthorizationFailed &&
-          attempt <= 3 + accounts.length
+          authPromptCount < MAX_AUTH_PROMPTS
         ) {
+          authPromptCount++;
           const result = await this.promptAuth();
           if (!result) {
             throw err;

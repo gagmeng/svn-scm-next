@@ -17,6 +17,32 @@ function getHooks(): HookConfig[] {
 }
 
 /**
+ * Escape a value for safe interpolation into a shell command.
+ *
+ * The hook command is executed through `cp.exec`, which on Windows goes via
+ * `cmd.exe` and elsewhere via `/bin/sh`. A file name containing `"`, `$`, or
+ * backticks would otherwise break out of the surrounding quotes and let a
+ * maliciously-named file run arbitrary commands.
+ */
+function shellEscape(value: string): string {
+  if (process.platform === "win32") {
+    // cmd.exe: `"` inside a quoted string is escaped by doubling it; `%` is
+    // escaped by doubling it as well so environment expansion cannot trigger.
+    return value.replace(/"/g, '""').replace(/%/g, "%%");
+  }
+  // POSIX sh: single quotes preserve everything except a single quote itself.
+  return value.replace(/'/g, "'\\''");
+}
+
+/** Quote a value for the current platform's shell. */
+function shellQuote(value: string): string {
+  if (process.platform === "win32") {
+    return `"${shellEscape(value)}"`;
+  }
+  return `'${shellEscape(value)}'`;
+}
+
+/**
  * Replace variables in command string for a given file
  * Variables:
  *   $(file)         - Full file path
@@ -37,14 +63,14 @@ export function replaceVariables(
 ): string {
   const parsed = path.parse(file);
   return command
-    .replace(/\$\(file\)/g, file)
-    .replace(/\$\(fileName\)/g, parsed.base)
-    .replace(/\$\(fileBaseName\)/g, parsed.name)
-    .replace(/\$\(fileExt\)/g, parsed.ext)
-    .replace(/\$\(fileDir\)/g, parsed.dir)
-    .replace(/\$\(files\)/g, allFiles.map(f => `"${f}"`).join(" "))
-    .replace(/\$\(cwd\)/g, cwd)
-    .replace(/\$\(svn\)/g, svnPath);
+    .replace(/\$\(file\)/g, shellEscape(file))
+    .replace(/\$\(fileName\)/g, shellEscape(parsed.base))
+    .replace(/\$\(fileBaseName\)/g, shellEscape(parsed.name))
+    .replace(/\$\(fileExt\)/g, shellEscape(parsed.ext))
+    .replace(/\$\(fileDir\)/g, shellEscape(parsed.dir))
+    .replace(/\$\(files\)/g, allFiles.map(f => shellQuote(f)).join(" "))
+    .replace(/\$\(cwd\)/g, shellEscape(cwd))
+    .replace(/\$\(svn\)/g, shellEscape(svnPath));
 }
 
 /**

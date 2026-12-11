@@ -12,7 +12,9 @@ export class StageAll extends Command {
     const changes = repository.changes.resourceStates;
 
     for (const resource of changes) {
-      repository.stagedUris.add(resource.resourceUri.fsPath);
+      repository.stagedUris.add(
+        repository.normalizeStageKey(resource.resourceUri.fsPath)
+      );
     }
 
     repository.saveStagedUris();

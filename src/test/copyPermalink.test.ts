@@ -14,7 +14,7 @@ suite("Copy Permalink Tests", () => {
   let repository: Repository;
   let testFilePath: string;
 
-  suiteSetup(async function() {
+  suiteSetup(async function () {
     this.timeout(30000);
 
     await testUtil.activeExtension();
@@ -48,9 +48,7 @@ suite("Copy Permalink Tests", () => {
 
     // Commit the file directly: `svn.commitWithMessage` only commits staged
     // changes and opens an input box, neither of which this suite drives.
-    await repository.commitFiles("Add test file for permalink", [
-      testFilePath
-    ]);
+    await repository.commitFiles("Add test file for permalink", [testFilePath]);
     await timeout(1000);
 
     const committed = await repository.getInfo(testFilePath);
@@ -67,7 +65,7 @@ suite("Copy Permalink Tests", () => {
     testUtil.destroyAllTempPaths();
   });
 
-  test("Copy Permalink - Success", async function() {
+  test("Copy Permalink - Success", async function () {
     this.timeout(10000);
 
     const document = await workspace.openTextDocument(testFilePath);
@@ -99,7 +97,7 @@ suite("Copy Permalink Tests", () => {
     }
   });
 
-  test("Copy Permalink - No Active Editor", async function() {
+  test("Copy Permalink - No Active Editor", async function () {
     this.timeout(10000);
 
     await commands.executeCommand("workbench.action.closeAllEditors");
@@ -112,7 +110,7 @@ suite("Copy Permalink Tests", () => {
     await timeout(500);
   });
 
-  test("Copy Permalink - Modified File", async function() {
+  test("Copy Permalink - Modified File", async function () {
     this.timeout(10000);
 
     const originalContent = fs.readFileSync(testFilePath, "utf8");
@@ -131,8 +129,11 @@ suite("Copy Permalink Tests", () => {
       const copiedText = await clipboard.readText();
 
       assert.ok(copiedText, "Clipboard should not be empty");
-      assert.ok(copiedText.includes("?p="), "Permalink should contain ?p= parameter");
-      
+      assert.ok(
+        copiedText.includes("?p="),
+        "Permalink should contain ?p= parameter"
+      );
+
       console.log(`✓ Permalink for modified file: ${copiedText}`);
     }
 

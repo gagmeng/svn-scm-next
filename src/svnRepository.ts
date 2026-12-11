@@ -210,38 +210,45 @@ export class Repository {
    * updated to a HEAD revision that didn't modify files under this directory.
    */
   public async getMaxRevision(): Promise<string> {
-    try {
-      const svnDir = path.dirname(this.svn.svnPath);
-      const svnversionExe =
-        process.platform === "win32" ? "svnversion.exe" : "svnversion";
-      const svnversionPath = path.join(svnDir, svnversionExe);
+    const svnversionExe =
+      process.platform === "win32" ? "svnversion.exe" : "svnversion";
 
-      const output = await new Promise<string>((resolve, reject) => {
-        cp.execFile(
-          svnversionPath,
-          ["-c", this.workspaceRoot],
-          {
-            encoding: "utf8",
-            timeout: 10000
-          },
-          (err, stdout) => {
-            if (err) {
-              reject(err);
-            } else {
-              resolve(stdout);
+    // Some distributions (e.g. SlikSVN minimal) do not ship svnversion next to
+    // svn.exe. Try the sibling path first, then fall back to PATH lookup.
+    const candidates = [
+      path.join(path.dirname(this.svn.svnPath), svnversionExe),
+      svnversionExe
+    ];
+
+    for (const svnversionPath of candidates) {
+      try {
+        const output = await new Promise<string>((resolve, reject) => {
+          cp.execFile(
+            svnversionPath,
+            ["-c", this.workspaceRoot],
+            {
+              encoding: "utf8",
+              timeout: 10000
+            },
+            (err, stdout) => {
+              if (err) {
+                reject(err);
+              } else {
+                resolve(stdout);
+              }
             }
-          }
-        );
-      });
+          );
+        });
 
-      // Parse output like "4123:4168MS", "4168M", "4123", etc.
-      // Extract all numbers and take the max
-      const numbers = output.match(/\d+/g);
-      if (numbers && numbers.length > 0) {
-        return String(Math.max(...numbers.map(Number)));
+        // Parse output like "4123:4168MS", "4168M", "4123", etc.
+        // Extract all numbers and take the max
+        const numbers = output.match(/\d+/g);
+        if (numbers && numbers.length > 0) {
+          return String(Math.max(...numbers.map(Number)));
+        }
+      } catch {
+        // Try next candidate
       }
-    } catch {
-      // Fallback
     }
 
     // Fallback to single info revision
@@ -598,22 +605,28 @@ export class Repository {
     // Prevents commit the files inside the folder
     args.push("--depth", "empty");
 
-    const result = await this.exec(args);
+    try {
+      const result = await this.exec(args);
 
-    // Remove temporary file if exists
-    if (tmpFile) {
-      tmpFile.removeCallback();
-    }
+      const matches = result.stdout.match(/Committed revision (.*)\./i);
+      if (matches && matches[0]) {
+        const sendedFiles = (
+          result.stdout.match(/(Sending|Adding|Deleting)\s+/g) || []
+        ).length;
 
-    const matches = result.stdout.match(/Committed revision (.*)\./i);
-    if (matches && matches[0]) {
-      const sendedFiles = (
-        result.stdout.match(/(Sending|Adding|Deleting)\s+/g) || []
-      ).length;
+        const filesMessage = `${sendedFiles} ${
+          sendedFiles === 1 ? "file" : "files"
+        } commited`;
 
-      const filesMessage = `${sendedFiles} ${
-        sendedFiles === 1 ? "file" : "files"
-      } commited`;
+        await runHook(
+          "post",
+          "commit",
+          files,
+          this.workspaceRoot,
+          this.svn.svnPath
+        );
+        return `${filesMessage}: revision ${matches[1]}.`;
+      }
 
       await runHook(
         "post",
@@ -622,17 +635,14 @@ export class Repository {
         this.workspaceRoot,
         this.svn.svnPath
       );
-      return `${filesMessage}: revision ${matches[1]}.`;
+      return result.stdout;
+    } finally {
+      // Always clean up the temp file, even when svn commit fails: a leftover
+      // file in %TEMP% would accumulate over failed commits.
+      if (tmpFile) {
+        tmpFile.removeCallback();
+      }
     }
-
-    await runHook(
-      "post",
-      "commit",
-      files,
-      this.workspaceRoot,
-      this.svn.svnPath
-    );
-    return result.stdout;
   }
 
   public async addFilesByIgnore(files: string[], ignoreList: string[]) {

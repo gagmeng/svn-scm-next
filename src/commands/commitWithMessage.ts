@@ -62,7 +62,9 @@ export class CommitWithMessage extends Command {
       // when it fails (bad auth, a hook rejecting the commit, a conflict), so
       // the retry needs everything re-staged by hand.
       for (const state of resourceStates) {
-        repository.stagedUris.delete(state.resourceUri.fsPath);
+        repository.stagedUris.delete(
+          repository.normalizeStageKey(state.resourceUri.fsPath)
+        );
       }
       repository.saveStagedUris();
       await repository.updateModelState();

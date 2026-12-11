@@ -20,7 +20,9 @@ export class Unstage extends Command {
 
     for (const state of resourceStates) {
       if (state instanceof Resource) {
-        repository.stagedUris.delete(state.resourceUri.fsPath);
+        repository.stagedUris.delete(
+          repository.normalizeStageKey(state.resourceUri.fsPath)
+        );
       }
     }
 

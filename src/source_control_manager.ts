@@ -145,6 +145,11 @@ export class SourceControlManager implements IDisposable {
   }
 
   private async enable() {
+    // Clean up any listeners from a previous enable() cycle. Without this,
+    // toggling svn.enabled off and on again would stack duplicate workspace
+    // watchers and event handlers, each firing the same scan.
+    this.disposables = dispose(this.disposables);
+
     const multipleFolders = configuration.get<boolean>(
       "multipleFolders.enabled",
       false
@@ -504,7 +509,8 @@ export class SourceControlManager implements IDisposable {
       const base = path.basename(repository.root);
       // Different repositories may share a basename; only then show the path.
       const duplicated =
-        this.repositories.filter(r => path.basename(r.root) === base).length > 1;
+        this.repositories.filter(r => path.basename(r.root) === base).length >
+        1;
 
       return {
         label: base,

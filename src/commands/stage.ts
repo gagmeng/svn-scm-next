@@ -20,7 +20,9 @@ export class Stage extends Command {
 
     for (const state of resourceStates) {
       if (state instanceof Resource) {
-        repository.stagedUris.add(state.resourceUri.fsPath);
+        repository.stagedUris.add(
+          repository.normalizeStageKey(state.resourceUri.fsPath)
+        );
       }
     }
 
