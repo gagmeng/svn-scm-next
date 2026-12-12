@@ -2,7 +2,7 @@
   "name": "svn-scm-next",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "2.22.0",
+  "version": "2.23.0",
   "publisher": "gagmeng",
   "engines": {
     "vscode": "^1.120.0"
