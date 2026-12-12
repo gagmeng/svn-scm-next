@@ -1,4 +1,5 @@
 import { Uri, window } from "vscode";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class Lock extends Command {
@@ -38,8 +39,7 @@ export class Lock extends Command {
         await repository.lock([path]);
         window.showInformationMessage(`Successfully locked ${path}`);
       } catch (error) {
-        console.log(error);
-        window.showErrorMessage(`Unable to lock file: ${error}`);
+        await handleSvnError(error, "lock");
       }
     });
   }

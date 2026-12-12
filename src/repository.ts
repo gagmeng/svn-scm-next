@@ -2,8 +2,6 @@ import * as path from "path";
 import { clearInterval, setInterval } from "timers";
 import {
   commands,
-  DataTransfer,
-  DataTransferItem,
   Disposable,
   Event,
   EventEmitter,
@@ -13,7 +11,6 @@ import {
   SecretStorage,
   SourceControl,
   SourceControlInputBox,
-  SourceControlResourceState,
   TextDocument,
   Uri,
   l10n,
@@ -819,43 +816,12 @@ export class Repository implements IRemoteRepository {
         group.hideWhenEmpty = true;
         this.disposables.push(group);
 
-        // Enable drag-and-drop onto this changelist group. Dropping resources
-        // from the changes group assigns them to this changelist.
-        // Note: SourceControlResourceGroup does not expose dragAndDropController
-        // in the stable VS Code API; this uses the proposed API shape. The
-        // assignment is guarded so it fails silently on hosts without support.
-        const groupAny = group as any;
-        if ("dragAndDropController" in groupAny) {
-          groupAny.dragAndDropController = {
-            supportedDataTransferTypes: ["application/vnd.svn-scm.resources"],
-            handleDrag: (
-              source: readonly SourceControlResourceState[],
-              dataTransfer: DataTransfer
-            ) => {
-              const paths = source
-                .filter(s => s instanceof Resource)
-                .map(s => s.resourceUri.toString());
-              dataTransfer.set(
-                "application/vnd.svn-scm.resources",
-                new DataTransferItem(JSON.stringify(paths))
-              );
-            },
-            handleDrop: async (
-              _target: SourceControlResourceState | undefined,
-              dataTransfer: DataTransfer
-            ) => {
-              const item = dataTransfer.get(
-                "application/vnd.svn-scm.resources"
-              );
-              if (!item) {
-                return;
-              }
-              const uris: string[] = JSON.parse(await item.asString());
-              const files = uris.map(u => Uri.parse(u).fsPath);
-              await this.addChangelist(files, changelist);
-            }
-          };
-        }
+        // Drag-and-drop onto SCM resource groups is not supported by the VS
+        // Code extension API: `SourceControlResourceGroup` exposes only label,
+        // hideWhenEmpty, contextValue and resourceStates, and
+        // `dragAndDropController` exists only on `TreeView`. Assigning a
+        // controller here would be a no-op. Changelist assignment goes through
+        // the `SVN: Set changelist` command (`svn.changelist`) instead.
 
         this.changelists.set(changelist, group);
       }

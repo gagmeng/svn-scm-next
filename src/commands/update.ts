@@ -1,6 +1,7 @@
 import { window } from "vscode";
 import { configuration } from "../helpers/configuration";
 import { Repository } from "../repository";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class Update extends Command {
@@ -25,8 +26,7 @@ export class Update extends Command {
         window.showInformationMessage(result);
       }
     } catch (error) {
-      console.error(error);
-      window.showErrorMessage("Unable to update");
+      await handleSvnError(error, "update", repository.root);
     }
   }
 }

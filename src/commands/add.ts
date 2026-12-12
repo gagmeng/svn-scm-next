@@ -1,4 +1,5 @@
-import { SourceControlResourceState, window } from "vscode";
+import { SourceControlResourceState } from "vscode";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class Add extends Command {
@@ -25,8 +26,7 @@ export class Add extends Command {
       try {
         await repository.addFiles(paths);
       } catch (error) {
-        console.log(error);
-        window.showErrorMessage("Unable to add file");
+        await handleSvnError(error, "add", repository.root);
       }
     });
   }

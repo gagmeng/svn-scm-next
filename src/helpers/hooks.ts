@@ -1,8 +1,11 @@
 "use strict";
 
 import * as cp from "child_process";
+import * as fs from "fs";
 import * as path from "path";
 import { configuration } from "./configuration";
+
+const isWindows = process.platform === "win32";
 
 export interface HookConfig {
   hook: string;
@@ -28,76 +31,431 @@ function getHooks(): HookConfig[] {
   return configuration.get<HookConfig[]>("hooks.commands", []);
 }
 
+interface ParsedToken {
+  /** Literal text and/or variable placeholders. */
+  parts: Array<{ literal: string } | { variable: string }>;
+}
+
 /**
- * Escape a value for safe interpolation into a shell command.
+ * Split a command line into argv, honouring quotes and backslash escapes.
  *
- * The hook command is executed through `cp.exec`, which on Windows goes via
- * `cmd.exe` and elsewhere via `/bin/sh`. A file name containing `"`, `$`, or
- * backticks would otherwise break out of the surrounding quotes and let a
- * maliciously-named file run arbitrary commands.
+ * `spawn` needs an array, but hooks are configured as a command *line*
+ * (`npm run lint`, `"$(svn)" add "$(file).meta"`). This is a small POSIX-ish
+ * tokenizer: whitespace separates words, `"`/`'` quote a region, and `\`
+ * escapes the next character outside single quotes.
+ *
+ * Note that metacharacters like `&&`, `|` and `>` are *not* interpreted: with
+ * no shell in the pipeline they are ordinary arguments. That is intentional —
+ * the previous implementation ran hooks through `cp.exec`, which made every
+ * file name a potential command injection.
  */
-function shellEscape(value: string): string {
-  if (process.platform === "win32") {
-    // cmd.exe: `"` inside a quoted string is escaped by doubling it; `%` is
-    // escaped by doubling it as well so environment expansion cannot trigger.
-    return value.replace(/"/g, '""').replace(/%/g, "%%");
-  }
-  // POSIX sh: single quotes preserve everything except a single quote itself.
-  return value.replace(/'/g, "'\\''");
-}
+function tokenize(command: string): ParsedToken[] {
+  const tokens: ParsedToken[] = [];
+  let parts: ParsedToken["parts"] = [];
+  let literal = "";
+  let quote: '"' | "'" | null = null;
+  // Tracks whether the current token exists at all, so `""` produces an empty
+  // argument instead of being dropped.
+  let hasToken = false;
+  let i = 0;
 
-/** Quote a value for the current platform's shell. */
-function shellQuote(value: string): string {
-  if (process.platform === "win32") {
-    return `"${shellEscape(value)}"`;
+  const flushLiteral = () => {
+    if (literal !== "") {
+      parts.push({ literal });
+      literal = "";
+    }
+  };
+  const endToken = () => {
+    flushLiteral();
+    if (hasToken || parts.length > 0) {
+      tokens.push({ parts });
+      parts = [];
+      hasToken = false;
+    }
+  };
+
+  while (i < command.length) {
+    const ch = command[i];
+
+    // Variables are recognised before quote handling so `"$(file)"` still
+    // yields a variable (the quotes only affected shell quoting, which no
+    // longer applies).
+    if (ch === "$" && command[i + 1] === "(") {
+      const close = command.indexOf(")", i + 2);
+      if (close !== -1) {
+        const name = command.slice(i + 2, close);
+        if (/^\w+$/.test(name)) {
+          flushLiteral();
+          parts.push({ variable: name });
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+
+    if (quote === null) {
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        hasToken = true;
+        i++;
+        continue;
+      }
+      if (ch === "\\") {
+        // Outside quotes a backslash only escapes a few characters. It must
+        // NOT escape everything: on Windows most paths contain backslashes
+        // (`C:\temp\a.txt`), and eating them would corrupt every file name.
+        const next = command[i + 1];
+        if (next === " " || next === '"' || next === "'" || next === "\\") {
+          literal += next;
+          hasToken = true;
+          i += 2;
+          continue;
+        }
+        literal += ch;
+        hasToken = true;
+        i++;
+        continue;
+      }
+      if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+        endToken();
+        i++;
+        continue;
+      }
+      literal += ch;
+      hasToken = true;
+      i++;
+      continue;
+    }
+
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+        i++;
+        continue;
+      }
+      if (ch === "\\") {
+        const next = command[i + 1];
+        // Inside double quotes only `"`, `\` and `$` are escapable; anything
+        // else keeps the backslash (e.g. a Windows path `C:\tmp`).
+        if (next === '"' || next === "\\" || next === "$") {
+          literal += next;
+          i += 2;
+          continue;
+        }
+        literal += ch;
+        i++;
+        continue;
+      }
+      literal += ch;
+      i++;
+      continue;
+    }
+
+    // Single quotes: everything is literal, including backslashes.
+    if (ch === "'") {
+      quote = null;
+      i++;
+      continue;
+    }
+    literal += ch;
+    i++;
   }
-  return `'${shellEscape(value)}'`;
+
+  endToken();
+  return tokens;
 }
 
 /**
- * Replace variables in command string for a given file
- * Variables:
- *   $(file)         - Full file path
- *   $(fileName)     - File name with extension
- *   $(fileBaseName) - File name without extension
- *   $(fileExt)      - File extension (with dot)
- *   $(fileDir)      - Directory of the file
- *   $(files)        - All file paths joined by space
- *   $(cwd)          - Working directory
- *   $(svn)      - SVN executable path
+ * Resolve a variable name to the values it stands for.
+ *
+ * Most variables expand to exactly one string; `$(files)` expands to one entry
+ * per file so it becomes several arguments.
  */
-export function replaceVariables(
+function resolveVariable(
+  name: string,
+  file: string,
+  allFiles: string[],
+  cwd: string,
+  svnPath: string
+): string[] | undefined {
+  const parsed = path.parse(file);
+
+  switch (name) {
+    case "file":
+      return [file];
+    case "fileName":
+      return [parsed.base];
+    case "fileBaseName":
+      return [parsed.name];
+    case "fileExt":
+      return [parsed.ext];
+    case "fileDir":
+      return [parsed.dir];
+    case "files":
+      return allFiles;
+    case "cwd":
+      return [cwd];
+    case "svn":
+      return [svnPath];
+    default:
+      // Unknown variable: treat it as literal text (e.g. a shell construct the
+      // user wrote) rather than silently dropping it.
+      return undefined;
+  }
+}
+
+/**
+ * Expand a parsed token into the argv entries it produces.
+ *
+ * A token that is a single variable may expand to zero or many arguments
+ * (`$(files)` with an empty list). A token mixing literals and variables
+ * (`"$(file).meta"`) always produces exactly one argument.
+ */
+export function expandToken(
+  token: ParsedToken,
+  file: string,
+  allFiles: string[],
+  cwd: string,
+  svnPath: string
+): string[] {
+  const only = token.parts.length === 1 ? token.parts[0] : undefined;
+
+  if (only && "variable" in only) {
+    const values = resolveVariable(only.variable, file, allFiles, cwd, svnPath);
+    if (values !== undefined) {
+      return values;
+    }
+  }
+
+  let text = "";
+  for (const part of token.parts) {
+    if ("literal" in part) {
+      text += part.literal;
+      continue;
+    }
+    const values = resolveVariable(part.variable, file, allFiles, cwd, svnPath);
+    // Join multi-valued variables with a space when embedded in a longer word.
+    text += values === undefined ? `$(${part.variable})` : values.join(" ");
+  }
+  return [text];
+}
+
+/**
+ * Build the argv array for one hook invocation.
+ *
+ * Exported for tests: the security property that matters is that no variable
+ * value is ever spliced into a shell command line.
+ */
+export function buildCommandArgs(
   command: string,
   file: string,
   allFiles: string[],
   cwd: string,
   svnPath: string
-): string {
-  const parsed = path.parse(file);
-  return command
-    .replace(/\$\(file\)/g, shellEscape(file))
-    .replace(/\$\(fileName\)/g, shellEscape(parsed.base))
-    .replace(/\$\(fileBaseName\)/g, shellEscape(parsed.name))
-    .replace(/\$\(fileExt\)/g, shellEscape(parsed.ext))
-    .replace(/\$\(fileDir\)/g, shellEscape(parsed.dir))
-    .replace(/\$\(files\)/g, allFiles.map(f => shellQuote(f)).join(" "))
-    .replace(/\$\(cwd\)/g, shellEscape(cwd))
-    .replace(/\$\(svn\)/g, shellEscape(svnPath));
+): string[] {
+  const argv: string[] = [];
+  for (const token of tokenize(command)) {
+    argv.push(...expandToken(token, file, allFiles, cwd, svnPath));
+  }
+  return argv;
 }
 
 /**
- * Execute a shell command
+ * Is this a Windows batch shim (`.cmd`/`.bat`)?
+ *
+ * `spawn` cannot execute these directly — Node rejects them with `EINVAL`
+ * because they are scripts, not executables. They must be run by `cmd.exe`.
  */
-function execCommand(command: string, cwd: string): Promise<void> {
+function isBatchShim(exe: string): boolean {
+  return /\.(cmd|bat)$/i.test(exe);
+}
+
+/**
+ * Quote a value for `cmd.exe`'s own parser.
+ *
+ * Only used for the `.cmd`/`.bat` path, where a batch file forces us through
+ * cmd. Everywhere else values are passed as real argv entries and never reach
+ * a shell at all.
+ *
+ * Double quotes make cmd's metacharacters (`&`, `|`, `<`, `>`, `^`, `(`, `)`)
+ * inert, and an embedded `"` is doubled. That covers every input that could
+ * change *which command runs*.
+ *
+ * `%` is the one case that cannot be represented exactly: cmd expands `%VAR%`
+ * during argument expansion, and there is no quoting that suppresses it for a
+ * batch script's arguments (`%%` is a batch-file-only escape and does not
+ * round-trip here). A file name containing `%` therefore arrives with any
+ * matching variable expanded. This affects the value only — it cannot cause a
+ * command to execute — so it is left as a documented limitation rather than
+ * risking a broken escape.
+ */
+export function quoteForCmd(value: string): string {
+  if (!/[\s"&|<>^()%]/.test(value)) {
+    return value;
+  }
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Build the single command-line string used for a batch shim.
+ *
+ * `cmd /c` re-parses its argument as a command line, so the program and its
+ * arguments have to be joined here rather than passed as separate argv
+ * entries.
+ */
+export function buildBatchCommandLine(file: string, args: string[]): string {
+  return [quoteForCmd(file), ...args.map(quoteForCmd)].join(" ");
+}
+
+/**
+ * Find the on-disk file for a bare command name, honouring PATHEXT.
+ *
+ * Only needed on Windows: elsewhere the OS does the lookup for us.
+ */
+function resolveWindowsExecutable(command: string): string | undefined {
+  if (command.includes("/") || command.includes("\\")) {
+    return undefined;
+  }
+
+  const pathExt = (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .filter(Boolean);
+  const dirs = (process.env.PATH || "").split(path.delimiter);
+
+  for (const dir of dirs) {
+    if (!dir) {
+      continue;
+    }
+    for (const ext of pathExt) {
+      const candidate = path.join(dir, command + ext);
+      try {
+        // `existsSync` is enough here: the child process will report a real
+        // permission error if the file is not runnable.
+        if (fs.existsSync(candidate)) {
+          return candidate;
+        }
+      } catch {
+        // Ignore unreadable PATH entries.
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Execute a hook command without a shell.
+ *
+ * Arguments reach the program as a real argv array, so file names containing
+ * `&`, `|`, `^`, `%`, `"` or `$(...)` cannot be interpreted as syntax.
+ */
+function execCommand(argv: string[], cwd: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    cp.exec(command, { cwd, timeout: 30000 }, (error, stdout, stderr) => {
+    if (argv.length === 0) {
+      resolve();
+      return;
+    }
+
+    let file = argv[0];
+    let args = argv.slice(1);
+    // Set for the batch-shim path only; see the spawn call.
+    let windowsVerbatimArguments = false;
+
+    if (isWindows) {
+      const resolved = resolveWindowsExecutable(file);
+      if (resolved !== undefined) {
+        file = resolved;
+      }
+
+      if (isBatchShim(file)) {
+        // A batch file can only be run by cmd.exe. `/d /s /c` followed by one
+        // double-quoted string is the documented form, and
+        // `windowsVerbatimArguments` stops Node from re-quoting the argument
+        // (its CommandLineToArgvW rules disagree with cmd's, which broke every
+        // path containing a space when this was tried without that flag).
+        args = ["/d", "/s", "/c", `"${buildBatchCommandLine(file, args)}"`];
+        file = process.env.COMSPEC || "cmd.exe";
+        windowsVerbatimArguments = true;
+      }
+    }
+
+    let settled = false;
+    const finish = (error?: HookError) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       if (error) {
-        const exitCode = (error as any).code as number | undefined;
-        const output = [stdout, stderr].filter(Boolean).join("\n").trim();
-        reject(new HookError("unknown", exitCode, output || error.message));
+        reject(error);
       } else {
         resolve();
       }
+    };
+
+    let child: cp.ChildProcess;
+    try {
+      child = cp.spawn(file, args, {
+        cwd,
+        windowsHide: true,
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsVerbatimArguments
+      });
+    } catch (error) {
+      finish(
+        new HookError(
+          "unknown",
+          undefined,
+          error instanceof Error ? error.message : String(error)
+        )
+      );
+      return;
+    }
+
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", d => (stdout += d));
+    child.stderr?.on("data", d => (stderr += d));
+
+    const timer = setTimeout(() => {
+      // Match the previous `cp.exec` timeout so a hanging hook cannot wedge the
+      // extension host. `kill` alone may leave grandchildren alive on Windows;
+      // `taskkill /T` handles the tree.
+      const pid = child.pid;
+      if (pid !== undefined && isWindows) {
+        try {
+          cp.spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+            windowsHide: true
+          });
+        } catch {
+          // Already gone.
+        }
+      } else {
+        child.kill("SIGKILL");
+      }
+      finish(
+        new HookError("unknown", undefined, `Hook timed out after 30000ms`)
+      );
+    }, 30000);
+
+    child.on("error", error => {
+      clearTimeout(timer);
+      finish(new HookError("unknown", undefined, error.message));
+    });
+
+    child.on("close", code => {
+      clearTimeout(timer);
+      if (code === 0) {
+        finish();
+        return;
+      }
+      const output = [stdout, stderr].filter(Boolean).join("\n").trim();
+      finish(
+        new HookError(
+          "unknown",
+          code === null ? undefined : code,
+          output || `Hook exited with code ${code}`
+        )
+      );
     });
   });
 }
@@ -126,15 +484,9 @@ export async function runHook(
     }
 
     for (const file of files) {
-      const resolvedCommand = replaceVariables(
-        hook.command,
-        file,
-        files,
-        cwd,
-        svnPath
-      );
+      const argv = buildCommandArgs(hook.command, file, files, cwd, svnPath);
       try {
-        await execCommand(resolvedCommand, cwd);
+        await execCommand(argv, cwd);
       } catch (error) {
         if (error instanceof HookError) {
           // Re-throw with the real hook name so callers can identify which

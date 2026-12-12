@@ -1,5 +1,6 @@
 import { commands, env, Uri, window } from "vscode";
 import { SourceControlManager } from "../source_control_manager";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class CopyPermalink extends Command {
@@ -62,7 +63,7 @@ export class CopyPermalink extends Command {
         `Permalink copied to clipboard (revision ${revision})`
       );
     } catch (error) {
-      window.showErrorMessage(`Failed to copy permalink: ${error}`);
+      await handleSvnError(error, "copyPermalink");
     }
   }
 }

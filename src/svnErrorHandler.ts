@@ -13,7 +13,9 @@ import { HookError } from "./helpers/hooks";
  */
 export async function handleSvnError(
   error: unknown,
-  context: string
+  context: string,
+  /** Working-copy root, when known: needed by the "upgrade" action below. */
+  workspaceRoot?: string
 ): Promise<void> {
   if (error instanceof HookError) {
     window.showErrorMessage(
@@ -32,8 +34,11 @@ export async function handleSvnError(
 
   switch (code) {
     case svnErrorCodes.AuthorizationFailed:
-      // The retry loop in Repository.retryRun already tried stored credentials
-      // and prompted the user. Reaching here means all attempts failed.
+      // `Repository.retryRun` already tried every stored credential and
+      // prompted up to MAX_AUTH_PROMPTS times. Reaching here means either all
+      // attempts failed or the user dismissed the prompt, so a short message is
+      // enough; the raw stderr is only useful in the log.
+      console.warn(`SVN [${context}]:`, error.stderrFormated || error.message);
       window.showErrorMessage(
         l10n.t("SVN authentication failed. Please check your credentials.")
       );
@@ -53,9 +58,15 @@ export async function handleSvnError(
       break;
 
     case svnErrorCodes.NotASvnRepository:
-      // The working copy was deleted or is no longer recognised. The
-      // repository will be closed by the caller; no user-facing error needed.
+      // `Repository.run` closes the repository only when the working-copy
+      // directory itself is gone; if the folder still exists the operation
+      // just failed and the user would otherwise see nothing at all.
       console.warn(`SVN [${context}]: not a working copy`, error.message);
+      window.showWarningMessage(
+        l10n.t(
+          "This folder is no longer an SVN working copy. Reopen the repository to continue."
+        )
+      );
       break;
 
     case svnErrorCodes.TimedOut:
@@ -75,8 +86,11 @@ export async function handleSvnError(
           l10n.t("Upgrade")
         )
         .then(choice => {
-          if (choice) {
-            commands.executeCommand("svn.upgrade");
+          // `svn.upgrade` silently does nothing without a folder path, and
+          // `error.svnCommand` holds the sub-command name ("update"), not a
+          // path, so the root has to come from the caller.
+          if (choice && workspaceRoot) {
+            commands.executeCommand("svn.upgrade", workspaceRoot);
           }
         });
       break;

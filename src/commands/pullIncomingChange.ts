@@ -1,5 +1,6 @@
 import { Uri, window } from "vscode";
 import { configuration } from "../helpers/configuration";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 interface IIncomingChangeItem {
@@ -30,8 +31,7 @@ export class PullIncommingChange extends Command {
           window.showInformationMessage(result);
         }
       } catch (error) {
-        console.error(error);
-        window.showErrorMessage("Unable to update");
+        await handleSvnError(error, "pullIncomingChange");
       }
 
       return;
@@ -47,13 +47,20 @@ export class PullIncommingChange extends Command {
 
       const files = resources.map(resource => resource.fsPath);
 
-      files.forEach(async path => {
-        const result = await repository.pullIncomingChange(path);
+      // `forEach` with an async callback would drop every rejection on the
+      // floor; a sequential loop lets one failure be reported and still lets
+      // the remaining files be pulled.
+      for (const path of files) {
+        try {
+          const result = await repository.pullIncomingChange(path);
 
-        if (showUpdateMessage) {
-          window.showInformationMessage(result);
+          if (showUpdateMessage) {
+            window.showInformationMessage(result);
+          }
+        } catch (error) {
+          await handleSvnError(error, "pullIncomingChange");
         }
-      });
+      }
     });
   }
 }

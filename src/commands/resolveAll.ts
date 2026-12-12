@@ -1,6 +1,7 @@
 import { window } from "vscode";
 import { getConflictPickOptions } from "../conflictItems";
 import { Repository } from "../repository";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class ResolveAll extends Command {
@@ -32,7 +33,7 @@ export class ResolveAll extends Command {
         );
         window.showInformationMessage(response);
       } catch (error: unknown) {
-        window.showErrorMessage((error as any).stderr);
+        await handleSvnError(error, "resolve", repository.root);
       }
     }
   }

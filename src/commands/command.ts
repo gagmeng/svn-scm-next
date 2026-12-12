@@ -31,6 +31,7 @@ import { Repository } from "../repository";
 import { Resource } from "../resource";
 import { fromSvnUri, toSvnUri } from "../uri";
 import { getSvnDir } from "../util";
+import { handleSvnError } from "../svnErrorHandler";
 
 export abstract class Command implements Disposable {
   private _disposable?: Disposable;
@@ -487,8 +488,7 @@ export abstract class Command implements Disposable {
         e.insert(new Position(0, 0), content);
       });
     } catch (error) {
-      console.error(error);
-      window.showErrorMessage("Unable to patch");
+      await handleSvnError(error, "patch", repository.root);
     }
   }
 
@@ -539,8 +539,7 @@ export abstract class Command implements Disposable {
           window.showInformationMessage(`File(s) is now being ignored`);
         }
       } catch (error) {
-        console.log(error);
-        window.showErrorMessage("Unable to set property ignore");
+        await handleSvnError(error, "addToIgnore");
       }
     });
   }

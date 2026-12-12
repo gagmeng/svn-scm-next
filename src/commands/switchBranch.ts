@@ -1,6 +1,7 @@
 import { window } from "vscode";
 import { selectBranch } from "../helpers/branch";
 import { Repository } from "../repository";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class SwitchBranch extends Command {
@@ -56,9 +57,9 @@ export class SwitchBranch extends Command {
     } catch (error) {
       console.log(error);
       if (branch.isNew) {
-        window.showErrorMessage("Unable to create new branch");
+        await handleSvnError(error, "newBranch", repository.root);
       } else {
-        window.showErrorMessage("Unable to switch branch");
+        await handleSvnError(error, "switchBranch", repository.root);
       }
     }
   }

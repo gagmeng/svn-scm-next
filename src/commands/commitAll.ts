@@ -26,7 +26,17 @@ export class CommitAll extends Command {
       return;
     }
 
-    const message = await inputCommitMessage("", false);
+    // Must prompt: the front of `inputCommitMessage` replaces a falsy message
+    // with the configured template (possibly `undefined`), and with
+    // `promptNew: false` the whole call would resolve to `undefined` and this
+    // command would silently do nothing when no template is configured.
+    const message = await inputCommitMessage(
+      "",
+      true,
+      repositories.flatMap(r =>
+        r.stagedChanges.resourceStates.map(s => s.resourceUri.fsPath)
+      )
+    );
     if (message === undefined) {
       return;
     }

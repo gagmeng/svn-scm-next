@@ -1,4 +1,5 @@
 import { SourceControlResourceState, window } from "vscode";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class Remove extends Command {
@@ -43,8 +44,7 @@ export class Remove extends Command {
       try {
         await repository.removeFiles(paths, keepLocal);
       } catch (error) {
-        console.log(error);
-        window.showErrorMessage("Unable to remove files");
+        await handleSvnError(error, "remove", repository.root);
       }
     });
   }

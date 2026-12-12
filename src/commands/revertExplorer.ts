@@ -1,5 +1,6 @@
-import { Uri, window } from "vscode";
+import { Uri } from "vscode";
 import { checkAndPromptDepth, confirmRevert } from "../input/revert";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class RevertExplorer extends Command {
@@ -33,8 +34,7 @@ export class RevertExplorer extends Command {
       try {
         await repository.revert(paths, depth);
       } catch (error) {
-        console.log(error);
-        window.showErrorMessage("Unable to revert");
+        await handleSvnError(error, "revertExplorer", repository.root);
       }
     });
   }

@@ -1,3 +1,17 @@
+## 2.22.0 (2026-12-12)
+
+### Bug Fixes
+
+* **Hooks / Security** — Hook commands are now executed through `spawn` with an argument array instead of `cp.exec`, so file names never reach a shell. Fixes a command-injection hole where a name containing `&`, `|` or `"` could run arbitrary commands (worst on Windows, where single quotes carry no meaning to `cmd.exe`). Also fixes POSIX hooks breaking on `$HOME`, `$(date)` and backticks, which the previous quote-aware rewriting escaped into literals.
+* **Settings import/export** — Fix export producing an empty file: `WorkspaceConfiguration.inspect` was being given fully-qualified `svn.*` keys, so it resolved to the bogus `svn.svn.*` and found no value. Import now restores each setting to the scope it was exported from instead of always writing to workspace settings.
+* **Unified error handling** — Route the remaining commands (add, revert, remove, lock, update, merge, switchBranch, commit, and others) through the shared SVN error handler instead of dumping raw stderr or a generic message. Known error codes now offer actionable prompts; the "Upgrade working copy" action now passes the folder it needs and no longer no-ops.
+* **Incoming changes** — Fix errors being swallowed by `forEach` with an async callback; failures are now reported per file.
+* **Commit all** — `SVN: Commit All` now actually prompts for a message instead of silently doing nothing when no commit template is configured.
+
+### Breaking Changes
+
+* **Hooks** — Shell syntax in hook commands is no longer interpreted. `&&`, pipes and redirection are passed to the program as ordinary arguments. Hooks that relied on chaining commands need to move that logic into a script.
+
 ## 2.20.1 (2026-05-26)
 
 * **Blame / Annotate** — Adjust margin style

@@ -2,6 +2,7 @@ import { commands, window } from "vscode";
 import { IBranchItem } from "../common/types";
 import { isTrunk, selectBranch } from "../helpers/branch";
 import { Repository } from "../repository";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class Merge extends Command {
@@ -29,27 +30,28 @@ export class Merge extends Command {
       await repository.merge(branch.path, reintegrate);
     } catch (error: unknown) {
       const err = error as any;
-      if (typeof err === "object" && err !== null && "stderrFormated" in err) {
-        if (err.stderrFormated.includes("try updating first")) {
-          const answer = await window.showErrorMessage(
-            "Seems like you need to update first prior to merging. " +
-              "Would you like to update now and try merging again?",
-            "Yes",
-            "No"
-          );
-          if (answer === "Yes") {
-            await commands.executeCommand("svn.update");
-            await this.merge(repository, branch);
-          }
-        } else {
-          window.showErrorMessage(
-            "Unable to merge branch: " + err.stderrFormated
-          );
+      const stderr: string =
+        typeof err === "object" && err !== null
+          ? err.stderrFormated || err.stderr || ""
+          : "";
+
+      if (stderr.includes("try updating first")) {
+        const answer = await window.showErrorMessage(
+          "Seems like you need to update first prior to merging. " +
+            "Would you like to update now and try merging again?",
+          "Yes",
+          "No"
+        );
+        if (answer === "Yes") {
+          await commands.executeCommand("svn.update");
+          await this.merge(repository, branch);
         }
-      } else {
-        console.log(error);
-        window.showErrorMessage("Unable to merge branch");
+        return;
       }
+
+      // Anything else goes through the shared handler, which maps known SVN
+      // error codes to actionable messages instead of dumping raw stderr.
+      await handleSvnError(error, "merge", repository.root);
     }
   }
 }

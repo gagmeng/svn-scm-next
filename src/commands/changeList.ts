@@ -3,6 +3,7 @@ import { inputSwitchChangelist } from "../changelistItems";
 import { SourceControlManager } from "../source_control_manager";
 import { Resource } from "../resource";
 import { normalizePath } from "../util";
+import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
 export class ChangeList extends Command {
@@ -94,10 +95,7 @@ export class ChangeList extends Command {
       try {
         await repository.removeChangelist(paths);
       } catch (error) {
-        console.log(error);
-        window.showErrorMessage(
-          `Unable to remove file "${paths.join(",")}" from changelist`
-        );
+        await handleSvnError(error, "removeChangelist");
       }
     } else {
       try {
@@ -106,12 +104,7 @@ export class ChangeList extends Command {
           `Added files "${paths.join(",")}" to changelist "${changelistName}"`
         );
       } catch (error) {
-        console.log(error);
-        window.showErrorMessage(
-          `Unable to add file "${paths.join(
-            ","
-          )}" to changelist "${changelistName}"`
-        );
+        await handleSvnError(error, "addChangelist");
       }
     }
   }

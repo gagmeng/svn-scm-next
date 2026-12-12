@@ -5,6 +5,7 @@ import { inputCommitMessage } from "../messages";
 import { Resource } from "../resource";
 import { Command } from "./command";
 import { HookError } from "../helpers/hooks";
+import { handleSvnError } from "../svnErrorHandler";
 
 export class Commit extends Command {
   constructor() {
@@ -80,7 +81,7 @@ export class Commit extends Command {
             )
           );
         } else {
-          window.showErrorMessage((error as any).stderrFormated);
+          await handleSvnError(error, "commit", repository.root);
         }
       }
     });
