@@ -4,4 +4,5 @@
 /node_modules
 /out
 /test-reports
+/.verify
 svn-scm*.vsix

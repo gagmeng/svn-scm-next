@@ -20,6 +20,8 @@ import { SvnFinder } from "./svnFinder";
 import { toDisposable } from "./util";
 import { BranchChangesProvider } from "./historyView/branchChangesProvider";
 import { IncomingChangesProvider } from "./historyView/incomingChangesProvider";
+import { RepoLogProvider } from "./historyView/repoLogProvider";
+import { LogTableView } from "./historyView/logTableView";
 import { IsSvn19orGreater } from "./contexts/isSvn19orGreater";
 import { IsSvn18orGreater } from "./contexts/isSvn18orGreater";
 import { IsSvn110orGreater } from "./contexts/isSvn110orGreater";
@@ -46,19 +48,63 @@ async function init(
   registerCommands(sourceControlManager, disposables);
   registerConfigMigration();
 
-  disposables.push(
-    sourceControlManager,
-    tempSvnFs,
-    new SvnFileSystemProvider(sourceControlManager),
-    new IncomingChangesProvider(sourceControlManager),
-    new SvnTimelineProvider(sourceControlManager),
-    new BranchChangesProvider(sourceControlManager),
-    new CheckActiveEditor(sourceControlManager),
-    new OpenRepositoryCount(sourceControlManager),
-    new IsSvn18orGreater(info.version),
-    new IsSvn19orGreater(info.version),
-    new IsSvn110orGreater(info.version)
-  );
+  disposables.push(sourceControlManager, tempSvnFs);
+
+  // Each provider registers its own commands, so one that throws would take
+  // out every provider constructed after it — the symptom being commands from
+  // that point onwards reported as "not found" while earlier ones still work.
+  // Isolate them: a broken provider costs its own feature, not the rest.
+  // The dockable table and the tree share one `RepoLogProvider`: a second
+  // instance would run its own `svn log` for every page and show a history
+  // that could drift from the tree's. The table is therefore constructed
+  // after the tree, from the instance the tree registered.
+  let repoLogProvider: RepoLogProvider | undefined;
+
+  const providers: Array<[string, () => Disposable]> = [
+    ["filesystem", () => new SvnFileSystemProvider(sourceControlManager)],
+    [
+      "incomingChanges",
+      () => new IncomingChangesProvider(sourceControlManager)
+    ],
+    ["timeline", () => new SvnTimelineProvider(sourceControlManager)],
+    ["branchChanges", () => new BranchChangesProvider(sourceControlManager)],
+    [
+      "repoLog",
+      () => {
+        repoLogProvider = new RepoLogProvider(sourceControlManager);
+        return repoLogProvider;
+      }
+    ],
+    [
+      "repologTable",
+      () => {
+        if (!repoLogProvider) {
+          throw new Error("the log tree provider failed to initialize");
+        }
+        return new LogTableView(repoLogProvider);
+      }
+    ],
+    ["activeEditor", () => new CheckActiveEditor(sourceControlManager)],
+    ["repositoryCount", () => new OpenRepositoryCount(sourceControlManager)],
+    ["svn18", () => new IsSvn18orGreater(info.version)],
+    ["svn19", () => new IsSvn19orGreater(info.version)],
+    ["svn110", () => new IsSvn110orGreater(info.version)]
+  ];
+
+  for (const [name, construct] of providers) {
+    try {
+      disposables.push(construct());
+    } catch (error) {
+      console.error(`SVN: failed to initialize "${name}"`, error);
+      outputChannel.appendLine(
+        `Failed to initialize "${name}": ${
+          error instanceof Error
+            ? (error.stack ?? error.message)
+            : String(error)
+        }`
+      );
+    }
+  }
 
   outputChannel.appendLine(`Using svn "${info.version}" from "${info.path}"`);
 

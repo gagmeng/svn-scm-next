@@ -7,6 +7,14 @@ import { Repository as BaseRepository } from "./svnRepository";
 export interface IRemoteRepository {
   branchRoot: Uri;
 
+  /**
+   * The repository root URL (`svn://host/repo`, no trailing slash).
+   *
+   * `svn log` reports paths relative to this root, so anything that feeds a
+   * logged path back to `svn` has to anchor it here first.
+   */
+  getRepositoryRoot(): string | undefined;
+
   getPathNormalizer(): PathNormalizer;
 
   log(
@@ -16,6 +24,12 @@ export interface IRemoteRepository {
     target?: string | Uri,
     search?: string
   ): Promise<ISvnLogEntry[]>;
+
+  /** Revision where `target` last changed at or before `revision`. */
+  lastChangedRevision(
+    target: string | Uri,
+    revision: string
+  ): Promise<string | undefined>;
 
   show(filePath: string | Uri, revision?: string): Promise<string>;
 }
@@ -29,6 +43,10 @@ export class RemoteRepository implements IRemoteRepository {
   public static async open(svn: Svn, uri: Uri): Promise<RemoteRepository> {
     const repo = await svn.open(uri.toString(true), "");
     return new RemoteRepository(repo);
+  }
+
+  public getRepositoryRoot(): string | undefined {
+    return this.info.repository?.root;
   }
 
   public getPathNormalizer(): PathNormalizer {
@@ -47,6 +65,13 @@ export class RemoteRepository implements IRemoteRepository {
     search?: string
   ): Promise<ISvnLogEntry[]> {
     return this.repo.log(rfrom, rto, limit, target, search);
+  }
+
+  public async lastChangedRevision(
+    target: string | Uri,
+    revision: string
+  ): Promise<string | undefined> {
+    return this.repo.lastChangedRevision(target, revision);
   }
 
   public async show(

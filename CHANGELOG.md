@@ -1,3 +1,23 @@
+## 2.24.0 (2026-12-14)
+
+### Features
+
+* **SVN Log view** — Restore the repository log tree (it was dropped from the manifest in the history refactor, leaving its provider unreachable). It now lives in the Source Control container: repository → commit → changed files, click a file to open its diff. Commits page in `svn.log.length` at a time; the title bar has refresh, "add log source" (any repository URL, `^/path`, or local path) and "show log for repository root".
+* **Show log for a file or folder** — New `SVN: Show log for this file/folder` in the explorer and editor context menus. Adds the path as its own log source, so the view lists only revisions that touched it.
+* **Paging without the clicks** — The log table now loads the next page when the list is scrolled to its end, so reading a long log is scrolling rather than pressing "Load more revisions" at every boundary. The button stays for keyboard and mouse use, the appended page no longer scrolls the list back to the top, and an empty filter no longer pages through history looking for matches.
+* **Load all revisions** — A second footer button fetches the entire remaining history in one go (in batches of 500, up to 40 batches), publishing rows as each batch lands. It is for the cases scrolling cannot express: searching the whole log, or scrolling it straight through without page boundaries.
+
+### Bug Fixes
+
+* **Log diff compared the wrong revisions** — The previous revision was taken as "the second entry of the full log with limit 2", which is an unrelated commit whenever the file was untouched in the revision before. It now follows the path's own history (`svn log -q -l 1 -r REV:1 <path>@REV`). A path with no predecessor renders as a file-creation or deletion diff instead of failing.
+* **Deleted files could not be inspected** — The history query ran without an explicit peg revision, so a path deleted in the revision being inspected resolved against HEAD, failed, and showed nothing. The query now carries the peg revision, and a deletion is diffed against the revision before it.
+* **Log paths outside the checkout** — `svn log` reports repository-root-relative paths; a working copy checked out from a subdirectory (a branch) mapped them into the wrong local files. They now map through the checkout's own URL.
+* **Refresh collapsed the tree** — Any file change rebuilt every cached log as empty, so a save discarded every page the user had expanded. Repository membership is now re-synced without touching loaded pages.
+* **Chinese files opened as mojibake** — `files.encoding` has a default value (`utf8`), so reading it with `get` always produced a value and the extension's own encoding detection never ran; a GBK working copy was decoded as UTF-8. Only an explicitly configured encoding now counts, and detection falls back to a decoding-quality check that recognises GBK/GB18030, Big5, Shift_JIS and EUC-KR even in short files (a source file with one Chinese comment scored too low for the statistical detectors). UTF-8 is verified strictly first, so valid UTF-8 is never re-guessed. The temporary files behind a diff are now written in the encoding the editor will read them with, so both sides of the diff show real characters.
+* **Double-clicking a changed file opened nothing** — The first click of a double click rebuilt the file list, replacing the node under the pointer; a browser fires `dblclick` only when both clicks land on the same element, so the handler never ran (the context menu, which needs no click pairing, worked). Selection now moves by toggling classes, leaving the rows in place.
+* **Wrapped commit messages early** — The message block was capped at `70ch` (about 35 Chinese characters) while its column stayed wider, so text stopped mid-column beside a stretch of blank space. The cap is gone; the column sizes the wrap.
+* **The table's refresh button was a text glyph** (`↻`) whose weight and baseline depended on the font that rendered it. It is now an inline SVG that inherits the toolbar colour and spins while a query runs.
+
 ## 2.23.0 (2026-12-12)
 
 ### Bug Fixes

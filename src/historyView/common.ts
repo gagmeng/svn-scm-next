@@ -11,6 +11,7 @@ import {
   TreeItem,
   Uri,
   window,
+  workspace,
   l10n
 } from "vscode";
 import { ISvnLogEntry, ISvnLogEntryPath } from "../common/types";
@@ -19,6 +20,8 @@ import { configuration } from "../helpers/configuration";
 import { IRemoteRepository } from "../remoteRepository";
 import { SvnRI } from "../svnRI";
 import { tempSvnFs } from "../temp_svn_fs";
+import { iconv } from "../vscodeModules";
+import { configuredEncoding } from "../encoding";
 
 dayjs.extend(relativeTime);
 
@@ -57,6 +60,27 @@ export interface ILogTreeItem {
   readonly kind: LogTreeItemKind;
   data: TreeItemData;
   readonly parent?: ILogTreeItem;
+}
+
+/**
+ * One log source as the table view sees it.
+ *
+ * Keyed by the normalized target URL, which is also the `logCache` key, so the
+ * table and the tree read the same entries rather than fetching their own.
+ */
+export interface ILogSourceInfo {
+  readonly key: string;
+  readonly userAdded: boolean;
+  readonly from: string;
+  readonly loaded: number;
+  readonly isComplete: boolean;
+}
+
+/** One page of log entries for the table view. */
+export interface ILogPage {
+  readonly key: string;
+  readonly entries: ISvnLogEntry[];
+  readonly isComplete: boolean;
 }
 
 export function transform(
@@ -173,8 +197,17 @@ export function getLimit(): number {
   return limit;
 }
 
+/**
+ * Append one more page to a cached log.
+ *
+ * `pageSize` overrides the user's `svn.log.length`: "Load all revisions" walks
+ * the whole history and asks for bigger batches, which is the difference
+ * between one round trip per 500 revisions and one per 50. Completion is
+ * decided against the same size that was requested (`needFetch`), so a short
+ * page still ends the walk.
+ */
 /// @note: cached.svnTarget should be valid
-export async function fetchMore(cached: ICachedLog) {
+export async function fetchMore(cached: ICachedLog, pageSize?: number) {
   let rfrom = cached.persisted.commitFrom;
   const entries = cached.entries;
   if (entries.length) {
@@ -182,7 +215,7 @@ export async function fetchMore(cached: ICachedLog) {
     rfrom = (Number.parseInt(rfrom, 10) - 1).toString();
   }
   let moreCommits: ISvnLogEntry[] = [];
-  const limit = getLimit();
+  const limit = pageSize ?? getLimit();
   try {
     moreCommits = await cached.repo.log(rfrom, "1", limit, cached.svnTarget);
   } catch {
@@ -357,12 +390,14 @@ function formatCommitDate(date: Date): string {
   });
 }
 
-async function downloadFile(
+export async function downloadFile(
   repo: IRemoteRepository,
   arg: Uri,
   revision: string
 ): Promise<Uri> {
   if (revision === "BASE") {
+    // Only a working-copy repository can answer "what is on disk"; a remote
+    // one (an added `svn://` log source) has no local files at all.
     const nm = repo.getPathNormalizer();
     const ri = nm.parse(arg.toString(true));
     const localPath = ri.localFullPath;
@@ -418,4 +453,271 @@ export async function openFileRemote(
     preview: true
   };
   return commands.executeCommand<void>("vscode.open", localUri, opts);
+}
+
+/**
+ * The revision, at or before `revision`, in which `path` last changed.
+ *
+ * Returns `undefined` for a path that has no history there — added later, or
+ * already deleted — which callers render as "file did not exist" rather than
+ * as a diff against an unrelated commit.
+ */
+export async function findPreviousRevision(
+  repo: IRemoteRepository,
+  path: string,
+  revision: string
+): Promise<string | undefined> {
+  const parsed = Number.parseInt(revision, 10);
+
+  if (isNaN(parsed)) {
+    return undefined;
+  }
+
+  // `svn log --xml` reports paths relative to the *repository root*
+  // (`/trunk/src/a.ts`), not to the working copy. Handed to `svn` as-is on
+  // Windows that resolves to `C:\trunk\src\a.ts`, which is not a working
+  // copy: `svn log` exits non-zero and `lastChangedRevision` reads the
+  // failure as "no history", so every diff showed an empty left side.
+  // Turning it into the repository URL is unambiguous on every platform.
+  const target = repoUrlFor(repo, path);
+
+  const prev = await repo.lastChangedRevision(target, revision);
+
+  // A path that changed *in* `revision` has that revision as its own last
+  // change; the previous content comes from the revision before it.
+  if (prev !== undefined && Number.parseInt(prev, 10) === parsed) {
+    if (parsed <= 1) {
+      return undefined;
+    }
+    return String(parsed - 1);
+  }
+
+  return prev;
+}
+
+/**
+ * The repository URL for a path reported by `svn log`.
+ *
+ * Accepts the two forms a log entry's path arrives in — repository-relative
+ * (`/trunk/a.ts`, what `svn log -v` reports) and already absolute
+ * (`svn://host/repo/trunk/a.ts`, a caller that built it) — and leaves
+ * anything else alone. A relative path with no repository root to anchor it
+ * is returned unchanged rather than guessed at.
+ */
+function repoUrlFor(repo: IRemoteRepository, path: string): string {
+  if (!path.startsWith("/")) {
+    return path;
+  }
+
+  const root = repo.getRepositoryRoot?.();
+  if (root === undefined) {
+    return path;
+  }
+
+  // The path starts with "/" and the root may or may not end with one.
+  return root.replace(/\/+$/, "") + path;
+}
+
+/**
+ * An empty document standing in for "the file did not exist yet".
+ *
+ * `svn diff -r 1:2` for a file added in r2 would fail, so a file-creation
+ * diff is built from an empty left-hand side instead.
+ */
+function createEmptyRevisionFile(name: string): Uri {
+  const folder = Uri.parse("tempsvnfs:/empty");
+  const uri = Uri.parse(`tempsvnfs:/empty/${encodeURIComponent(name)}`, true);
+
+  try {
+    tempSvnFs.stat(folder);
+  } catch {
+    tempSvnFs.createDirectory(folder);
+  }
+
+  tempSvnFs.writeFile(uri, Buffer.from(""), {
+    create: true,
+    overwrite: true
+  });
+
+  return uri;
+}
+
+/**
+ * Decide the two sides of a log-entry diff.
+ *
+ * Split out from `openEntryDiff` so the rules are testable without an editor:
+ *
+ * - **A (added)** — nothing existed before, so the change is a file creation.
+ * - **D (deleted)** — the path does not exist *in* `revision` (it was removed
+ *   there), so the history query starts at `revision - 1` and the right side
+ *   is empty.
+ * - **M / R (modified, replaced)** — compare against the path's own previous
+ *   change.
+ */
+export interface IEntryDiffSides {
+  leftRevision: string | undefined;
+  leftIsEmpty: boolean;
+  rightRevision: string | undefined;
+  rightIsEmpty: boolean;
+}
+
+export async function resolveEntryDiffSides(
+  repo: IRemoteRepository,
+  path: string,
+  revision: string,
+  action: string
+): Promise<IEntryDiffSides> {
+  if (action === "A") {
+    return {
+      leftRevision: undefined,
+      leftIsEmpty: true,
+      rightRevision: revision,
+      rightIsEmpty: false
+    };
+  }
+
+  if (action === "D") {
+    const before = Number.parseInt(revision, 10) - 1;
+    const previous =
+      Number.isNaN(before) || before < 1
+        ? undefined
+        : await findPreviousRevision(repo, path, String(before));
+
+    return {
+      leftRevision: previous,
+      leftIsEmpty: previous === undefined,
+      rightRevision: revision,
+      rightIsEmpty: true
+    };
+  }
+
+  const previous = await findPreviousRevision(repo, path, revision);
+
+  return {
+    leftRevision: previous,
+    leftIsEmpty: previous === undefined,
+    rightRevision: revision,
+    rightIsEmpty: false
+  };
+}
+
+/**
+ * Show a diff for one path of a log entry.
+ *
+ * A path with no previous revision is rendered as a file-creation diff (empty
+ * vs `revision`) rather than showing the file alone, which would hide exactly
+ * what the user opened the log to see.
+ */
+export async function openEntryDiff(
+  repo: IRemoteRepository,
+  path: string,
+  revision: string,
+  action: string
+): Promise<void> {
+  const parsedPath = repo.getPathNormalizer().parse(path);
+  const baseName = path.replace(/^.*\//, "");
+  const sides = await resolveEntryDiffSides(repo, path, revision, action);
+
+  if (sides.leftIsEmpty && sides.rightIsEmpty) {
+    window.showWarningMessage("Cannot find previous commit");
+    return;
+  }
+
+  let left: Uri;
+  try {
+    left =
+      sides.leftIsEmpty || sides.leftRevision === undefined
+        ? createEmptyRevisionFile(`before-${baseName}`)
+        : await downloadFile(
+            repo,
+            parsedPath.remoteFullPath,
+            sides.leftRevision
+          );
+  } catch {
+    return;
+  }
+
+  let right: Uri;
+  if (sides.rightIsEmpty || sides.rightRevision === undefined) {
+    right = createEmptyRevisionFile(`after-${baseName}`);
+  } else {
+    try {
+      right = await downloadFile(
+        repo,
+        parsedPath.remoteFullPath,
+        sides.rightRevision
+      );
+    } catch {
+      return;
+    }
+  }
+
+  const opts: TextDocumentShowOptions = { preview: true };
+  const leftLabel = sides.leftRevision ?? "new";
+  const rightLabel = sides.rightIsEmpty ? "deleted" : revision;
+  const title = `${baseName} (${leftLabel} : ${rightLabel})`;
+  return commands.executeCommand<void>("vscode.diff", left, right, title, opts);
+}
+
+/**
+ * Copy the content of `path` at `revision` into the working copy file.
+ *
+ * TortoiseSVN's "revert to this revision": the file on disk becomes the
+ * revision's version and is left as a local modification, to be committed by
+ * the user. Refuses directories (there is no single file to write) and paths
+ * outside this checkout (a remote log source has no disk file).
+ */
+export async function revertFileToRevision(
+  repo: IRemoteRepository,
+  commitPath: string,
+  revision: string,
+  localPath: Uri
+): Promise<void> {
+  const parsedPath = repo.getPathNormalizer().parse(commitPath);
+  let content: string;
+
+  try {
+    content = await repo.show(parsedPath.remoteFullPath, revision);
+  } catch {
+    window.showErrorMessage(
+      l10n.t("Unable to read {0} at r{1}", commitPath, revision)
+    );
+    return;
+  }
+
+  // Only a configured encoding counts here too: the setting defaults to
+  // `utf8`, and writing UTF-8 into a GBK working copy would corrupt the file
+  // the user is about to commit.
+  const encoding = configuredEncoding(localPath);
+
+  await workspace.fs.writeFile(
+    localPath,
+    encoding
+      ? Buffer.from(iconv.encode(content, encoding))
+      : Buffer.from(content, "utf8")
+  );
+}
+
+/**
+ * Which of the two recoverable `svn merge -c -REV` failures this is.
+ *
+ * Matching on the message is deliberate: `svn` reports these as plain
+ * E195020/E195019 errors without a machine-readable cause of their own, and
+ * the fix differs (update first vs. clear the blocking paths).
+ */
+export type ReverseMergeFailure =
+  | "mixed-revisions"
+  | "local-changes"
+  | "unknown";
+
+export function classifyReverseMergeError(stderr: string): ReverseMergeFailure {
+  if (/E195020|mixed-revision/i.test(stderr)) {
+    return "mixed-revisions";
+  }
+
+  if (/E195019|Skip the merge|local modifications/i.test(stderr)) {
+    return "local-changes";
+  }
+
+  return "unknown";
 }

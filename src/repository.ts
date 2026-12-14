@@ -174,6 +174,17 @@ export class Repository implements IRemoteRepository {
     return Uri.parse(this.repository.info.url);
   }
 
+  /** 'svn://repo.x' — the repository root, above every branch (TortoiseSVN's
+   * "Show log" default when the working copy is a whole branch checkout). */
+  get repositoryRoot(): Uri {
+    return Uri.parse(this.repository.info.repository.root);
+  }
+
+  /** Parsed `svn info` for the working copy itself. */
+  get svnInfo(): ISvnInfo {
+    return this.repository.info;
+  }
+
   get inputBox(): SourceControlInputBox {
     return this.sourceControl.inputBox;
   }
@@ -1033,6 +1044,30 @@ export class Repository implements IRemoteRepository {
     });
   }
 
+  /**
+   * Undo one revision, tortoisesvn's "revert this revision"
+   * (`svn merge -c -REV`). Leaves the inverse change in the working copy.
+   */
+  public async reverseMerge(revision: string): Promise<string> {
+    return this.run<string>(Operation.Merge, async () => {
+      const response = await this.repository.reverseMerge(revision);
+      this.updateRemoteChangedFiles();
+      return response;
+    });
+  }
+
+  /** `svn update -r REV`, for the whole working copy or one path in it. */
+  public async updateToRevision(
+    path: string | undefined,
+    revision: string
+  ): Promise<string> {
+    return this.run<string>(Operation.Update, async () => {
+      const response = await this.repository.updateToRevision(path, revision);
+      this.updateRemoteChangedFiles();
+      return response;
+    });
+  }
+
   public async pullIncomingChange(path: string) {
     return this.run<string>(Operation.Update, async () => {
       const response = await this.repository.pullIncomingChange(path);
@@ -1143,6 +1178,15 @@ export class Repository implements IRemoteRepository {
     );
   }
 
+  public async lastChangedRevision(
+    target: string | Uri,
+    revision: string
+  ): Promise<string | undefined> {
+    return this.run(Operation.Log, () =>
+      this.repository.lastChangedRevision(target, revision)
+    );
+  }
+
   public async logByUser(user: string) {
     return this.run(Operation.Log, () => this.repository.logByUser(user));
   }
@@ -1219,6 +1263,10 @@ export class Repository implements IRemoteRepository {
 
   public async dropShelve(name: string): Promise<string> {
     return this.run(Operation.Remove, () => this.repository.dropShelve(name));
+  }
+
+  public getRepositoryRoot(): string | undefined {
+    return this.repository.info.repository?.root;
   }
 
   public getPathNormalizer(): PathNormalizer {

@@ -3,7 +3,17 @@
   "description": "集成 Subversion 源代码管理（修改版，支持 Hook 和排除规则覆盖）",
   "views.scm.incomingChanges.name": "远程变更",
   "views.scm.branchchanges.name": "分支变更",
-
+  "views.scm.repolog.name": "SVN 日志",
+  "command.svn.repolog.refresh.title": "刷新日志",
+  "command.svn.repolog.addrepolike.title": "添加日志源",
+  "command.svn.repolog.openRepoLog.title": "显示仓库根日志",
+  "command.svn.repolog.remove.title": "移除日志源",
+  "command.svn.repolog.openDiff.title": "查看变更",
+  "command.svn.repolog.openFileRemote.title": "打开该版本文件",
+  "command.svn.repolog.openFileLocal.title": "打开本地文件",
+  "command.svn.repolog.copymsg.title": "复制提交说明",
+  "command.svn.repolog.copyrevision.title": "复制版本号",
+  "command.svn.showLogForPath.title": "查看该文件/目录的日志",
   "command.svn.add.title": "添加",
   "command.svn.addToIgnoreExplorer.title": "从 SVN 中忽略文件/扩展名 (svn:ignore)",
   "command.svn.addToIgnoreSCM.title": "从 SVN 中忽略文件/扩展名 (svn:ignore)",
@@ -33,7 +43,6 @@
   "command.svn.remove.title": "删除所选",
   "command.svn.removeUnversioned.title": "移除未版本控制的文件",
   "command.svn.renameExplorer.title": "使用 SVN 重命名",
-
   "command.svn.openMergeEditor.title": "在合并编辑器中打开",
   "command.svn.resolve.title": "解决所选冲突",
   "command.svn.resolveAll.title": "解决所有冲突",
@@ -65,7 +74,6 @@
   "command.svn.blame.clear.title": "清除追溯注解",
   "command.svn.blame.traceRevision.title": "追溯以前版本",
   "command.svn.blame.tracePreviousRevision.title": "从前一版本追溯",
-
   "configuration.title": "SVN",
   "configuration.svn.ai.enabled.description": "启用 AI 生成提交消息功能，使用 VS Code 语言模型 API（如 GitHub Copilot）",
   "configuration.svn.ai.model.description": "指定要使用的语言模型，格式为 'vendor/family'（如 'copilot/gpt-4o'）。留空则自动选择第一个可用模型。",
@@ -120,5 +128,13 @@
   "configuration.svn.sourceControl.ignoreSearchExclude.description": "忽略 VSCode 的 'search.exclude' 设置，仅使用 SVN 自身的忽略规则。防止被 VSCode 搜索排除的文件被排除在 SVN 操作之外。",
   "configuration.svn.hooks.commands.description": "SVN 操作的 Hook 命令。每个 Hook 包含一个 'hook' 名称（如 preAdd、postAdd、preRemove、postRemove、preCommit、postCommit、preRevert、postRevert、preUpdate、postUpdate）和一个要执行的 'command'。支持变量：$(file)、$(fileName)、$(fileBaseName)、$(fileExt)、$(fileDir)、$(files)、$(cwd)、$(svnPath)。",
   "configuration.svn.hooks.commands.items.properties.hook.description": "Hook 名称：'pre' 或 'post' + SVN 命令名称（如 preAdd、postAdd、preRemove、postRemove、preCommit、postCommit、preRevert、postRevert、preUpdate、postUpdate）",
-  "configuration.svn.hooks.commands.items.properties.command.description": "要执行的命令。支持变量：$(svnPath)、$(file)、$(fileName)、$(fileBaseName)、$(fileExt)、$(fileDir)、$(files)、$(cwd)"
+  "configuration.svn.hooks.commands.items.properties.command.description": "要执行的命令。支持变量：$(svnPath)、$(file)、$(fileName)、$(fileBaseName)、$(fileExt)、$(fileDir)、$(files)、$(cwd)",
+  "command.svn.repolog.revertRevision.title": "撤销该提交",
+  "command.svn.repolog.updateTo.title": "更新到该版本",
+  "command.svn.repolog.revertPathTo.title": "将该文件还原到该版本",
+  "command.svn.repolog.compareWith.title": "与指定版本比较…",
+  "command.svn.repolog.openTable.title": "在侧边栏打开日志表格",
+  "command.svn.repolog.openTableInEditor.title": "在编辑器标签页打开日志表格",
+  "command.svn.repolog.viewInEditor.title": "在编辑器标签页中打开",
+  "views.scm.repologTable.name": "SVN 日志表格"
 }

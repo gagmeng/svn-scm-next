@@ -1,6 +1,8 @@
 .*
 .github/**
 .vscode-test/**
+.verify/**
+*.log
 .vscode/**
 **/*.map
 **/*.ts
@@ -15,6 +17,7 @@ package.json.bak
 scss/**
 src/**
 svn-scm.vsix
+**/*.vsix
 test-reports
 test/**
 tsconfig.json
@@ -26,4 +29,6 @@ bin
 webpack.config.js
 
 out/**
-!out/extension.js*
+!out/extension.js
+!out/extension.js.LICENSE.txt
+eslint.config.mjs

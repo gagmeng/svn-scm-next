@@ -159,8 +159,25 @@ export class Repository {
     return unwrap(this._info);
   }
 
-  public resetInfoCache(file: string = "") {
+  /**
+   * Drop the cached `svn info`.
+   *
+   * With a `file`, only that path's entry is cleared. With no argument the
+   * *whole* cache goes: the previous `delete this._infoCache[""]` only ever
+   * removed the working-copy-root entry, so after an update or a commit every
+   * file kept reporting its pre-operation revision for up to two minutes.
+   */
+  public resetInfoCache(file?: string) {
+    if (file === undefined) {
+      this._infoCache = {};
+      return;
+    }
+
+    // `getInfo` stores under the separator-normalised path; deleting the raw
+    // form would leave the entry in place for a path written with another
+    // separator style.
     delete this._infoCache[file];
+    delete this._infoCache[fixPathSeparator(file)];
   }
 
   @sequentialize
@@ -389,7 +406,11 @@ export class Repository {
      */
     const configs = workspace.getConfiguration("files", uri);
 
-    let encoding: string | undefined | null = configs.get("encoding");
+    // Only an explicitly configured encoding counts: the setting's default is
+    // `utf8`, and reading it plainly always returns that, which would skip the
+    // detection below entirely (a GBK file opened as mojibake).
+    let encoding: string | undefined | null =
+      encodeUtil.configuredEncoding(uri);
     let autoGuessEncoding: boolean = configs.get<boolean>(
       "autoGuessEncoding",
       false
@@ -400,16 +421,29 @@ export class Repository {
     );
 
     if (textDocument) {
-      // Load encoding by languageId
+      // A language-specific `[lang].files.encoding` overrides the general one
+      // for this document. Read it through `inspect` like the general value,
+      // so the editor's default is not taken for a user choice.
       const languageConfigs = workspace.getConfiguration(
         `[${textDocument.languageId}]`,
         uri
       );
-      if (languageConfigs["files.encoding"] !== undefined) {
-        encoding = languageConfigs["files.encoding"];
+      const languageInspected = languageConfigs.inspect<string>("encoding");
+      const languageValue =
+        languageInspected?.workspaceLanguageValue ??
+        languageInspected?.workspaceFolderLanguageValue ??
+        languageInspected?.globalLanguageValue ??
+        languageInspected?.workspaceValue ??
+        languageInspected?.workspaceFolderValue ??
+        languageInspected?.globalValue;
+      if (languageValue !== undefined) {
+        encoding = languageValue;
       }
-      if (languageConfigs["files.autoGuessEncoding"] !== undefined) {
-        autoGuessEncoding = languageConfigs["files.autoGuessEncoding"];
+      if (languageConfigs.inspect<boolean>("autoGuessEncoding") !== undefined) {
+        autoGuessEncoding = languageConfigs.get<boolean>(
+          "autoGuessEncoding",
+          false
+        );
       }
 
       if (autoGuessEncoding) {
@@ -610,6 +644,12 @@ export class Repository {
 
     try {
       const result = await this.exec(args);
+
+      // A successful commit moves every committed path to a new revision, so
+      // the cached `svn info` is stale from here on. Without this the next
+      // `getInfo` (a permalink, a log refresh) reports the pre-commit
+      // revision for the rest of the session.
+      this.resetInfoCache();
 
       const matches = result.stdout.match(/Committed revision (.*)\./i);
       if (matches && matches[0]) {
@@ -854,6 +894,70 @@ export class Repository {
     return true;
   }
 
+  /**
+   * Undo one revision in the working copy: `svn merge -c -REV`.
+   *
+   * This is TortoiseSVN's "revert this revision". It is a *working-copy*
+   * operation, not a history rewrite: SVN records the inverse change as
+   * local modifications (and mergeinfo), which the user then commits. SVN
+   * rejects it when the revision already has a merge record, when there are
+   * local modifications to the affected paths, or when a previous merge is
+   * still in progress — all of which surface as `SvnError` to the caller.
+   */
+  public async reverseMerge(revision: string, accept_action = "postpone") {
+    const args = [
+      "merge",
+      "--accept",
+      accept_action,
+      "-c",
+      `-${revision}`,
+      this.workspaceRoot
+    ];
+
+    const result = await this.exec(args);
+
+    this.resetInfoCache();
+    return result.stdout;
+  }
+
+  /**
+   * Update the working copy (or one path inside it) to an exact revision:
+   * `svn update -r REV [PATH]`.
+   *
+   * `--accept postpone` keeps a conflict as a conflict instead of silently
+   * choosing a side: an explicit "go to r123" is often the start of a manual
+   * inspection, and auto-resolving would hide the parts that differ.
+   */
+  public async updateToRevision(path: string | undefined, revision: string) {
+    const args = ["update", "-r", revision, "--accept", "postpone"];
+
+    if (path) {
+      args.push(this.removeAbsolutePath(path));
+    }
+
+    await runHook(
+      "pre",
+      "update",
+      [path ?? this.workspaceRoot],
+      this.workspaceRoot,
+      this.svn.svnPath
+    );
+
+    const result = await this.exec(args);
+
+    this.resetInfoCache();
+
+    await runHook(
+      "post",
+      "update",
+      [path ?? this.workspaceRoot],
+      this.workspaceRoot,
+      this.svn.svnPath
+    );
+
+    return result.stdout.trim().split(/\r?\n/).pop() ?? result.stdout;
+  }
+
   public async revert(files: string[], depth: keyof typeof SvnDepth) {
     await runHook("pre", "revert", files, this.workspaceRoot, this.svn.svnPath);
     const relativeFiles = files.map(file => this.removeAbsolutePath(file));
@@ -1079,6 +1183,56 @@ export class Repository {
     const result = await this.exec(args);
 
     return parseSvnLog(result.stdout);
+  }
+
+  /**
+   * The revision in which a path last changed, at or before `revision`.
+   *
+   * `svn log -q --limit 1 -r REV:1 <path>` follows the path's own history, so
+   * unlike "the next entry in the full log" it cannot return an unrelated
+   * commit when the file was untouched for many revisions.
+   *
+   * The target carries an explicit peg revision. Without one, `svn` resolves
+   * the URL against HEAD: a file deleted in the revision being inspected (or
+   * in any later one) no longer exists there, and the whole query fails.
+   * Returns `undefined` when the path does not exist at that revision at all
+   * (added later, or deleted before it).
+   */
+  public async lastChangedRevision(
+    target: string | Uri,
+    revision: string
+  ): Promise<string | undefined> {
+    const base = target instanceof Uri ? target.toString(true) : target;
+    // `svn` splits the target at its *last* `@`, so appending the revision is
+    // unambiguous even when the path itself contains one (`a@2.ts@6` ->
+    // path `a@2.ts`, peg `6`). Calling `fixPegRevision` on top of this would
+    // add a second trailing `@` and turn the whole thing back into a path.
+    const pegged = `${base}@${revision}`;
+
+    const args = [
+      "log",
+      "-q",
+      "--limit",
+      "1",
+      "-r",
+      `${revision}:1`,
+      "--xml",
+      pegged
+    ];
+
+    // A path that does not exist at this revision makes `svn log` exit
+    // non-zero. That is an expected answer here, not a failure.
+    let stdout: string;
+    try {
+      const result = await this.exec(args);
+      stdout = result.stdout;
+    } catch {
+      return undefined;
+    }
+
+    const entries = await parseSvnLog(stdout);
+
+    return entries.length > 0 ? entries[0].revision : undefined;
   }
 
   public async logByUser(user: string) {

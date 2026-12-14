@@ -13,8 +13,8 @@ import {
 } from "vscode";
 import * as path from "path";
 import * as crypto from "crypto";
-import { configuration } from "./helpers/configuration";
 import { iconv } from "./vscodeModules";
+import { configuredEncoding } from "./encoding";
 
 export class File implements FileStat {
   type: FileType;
@@ -64,10 +64,22 @@ class TempSvnFs implements FileSystemProvider, Disposable {
   readonly onDidChangeFile: Event<FileChangeEvent[]> = this._emitter.event;
 
   constructor() {
+    try {
+      this._disposables.push(
+        workspace.registerFileSystemProvider("tempsvnfs", this, {
+          isCaseSensitive: true
+        })
+      );
+    } catch {
+      // The scheme is already registered. That happens when the extension
+      // host loads the production bundle and the test run then requires the
+      // compiled sources too: both build a module-level instance, and VS Code
+      // allows one provider per scheme. The bundle's instance serves the
+      // scheme; this one still creates temp files (it just is not the
+      // registered reader), so a diff opened through it still resolves. Not
+      // rethrowing keeps the import from aborting the whole extension.
+    }
     this._disposables.push(
-      workspace.registerFileSystemProvider("tempsvnfs", this, {
-        isCaseSensitive: true
-      }),
       workspace.onDidCloseTextDocument(event => {
         if (event.uri.scheme === "tempsvnfs") {
           this.delete(event.uri);
@@ -198,14 +210,6 @@ class TempSvnFs implements FileSystemProvider, Disposable {
     const fname = `r${revision}_${path.basename(svnUri.fsPath)}`;
     const hash = crypto.createHash("md5");
     const filePathHash = hash.update(svnUri.path).digest("hex");
-    const encoding = configuration.get<string>("default.encoding");
-    let contentBuffer: Buffer;
-
-    if (encoding) {
-      contentBuffer = Buffer.from(iconv.encode(content, encoding));
-    } else {
-      contentBuffer = Buffer.from(content);
-    }
 
     if (!this._root.entries.has(filePathHash)) {
       this.createDirectory(Uri.parse(`tempsvnfs:/${filePathHash}`));
@@ -213,7 +217,7 @@ class TempSvnFs implements FileSystemProvider, Disposable {
 
     const uri = Uri.parse(`tempsvnfs:/${filePathHash}/${fname}`, true);
 
-    this.writeFile(uri, contentBuffer, {
+    this.writeFile(uri, encodeForEditor(content, uri), {
       create: true,
       overwrite: true
     });
@@ -295,6 +299,31 @@ class TempSvnFs implements FileSystemProvider, Disposable {
       this._bufferedEvents.length = 0;
     }, 1);
   }
+}
+
+/**
+ * Encode revision content the way the editor will decode it on open.
+ *
+ * The content is already decoded text: `svn cat` output went through `exec`,
+ * which detected and removed the source file's encoding. It has to be turned
+ * back into bytes for the file system, and the editor reads those bytes back
+ * with `files.encoding` — resolved for the document URI exactly as it will be
+ * when the file opens, language-specific `[lang].files.encoding` included.
+ * Writing UTF-8 into a file the editor then reads as GBK, or the reverse,
+ * garbles every non-ASCII character, which is what a Chinese commit viewed
+ * from the log used to look like.
+ *
+ * `svn.default.encoding` is deliberately not consulted: it names the encoding
+ * of SVN's *output*, which `show()` has already undone by this point.
+ */
+function encodeForEditor(content: string, uri: Uri): Buffer {
+  const encoding = configuredEncoding(uri);
+
+  if (encoding && iconv.encodingExists(encoding)) {
+    return Buffer.from(iconv.encode(content, encoding));
+  }
+
+  return Buffer.from(content);
 }
 
 export const tempSvnFs = new TempSvnFs();

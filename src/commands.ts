@@ -65,6 +65,7 @@ import { Unshelve } from "./commands/unshelve";
 import { ShelveList } from "./commands/shelveList";
 import { UpdateAll } from "./commands/updateAll";
 import { CommitAll } from "./commands/commitAll";
+import { ShowLogForPath } from "./commands/showLogForPath";
 
 export function registerCommands(
   sourceControlManager: SourceControlManager,
@@ -137,4 +138,5 @@ export function registerCommands(
   disposables.push(new ShelveList());
   disposables.push(new UpdateAll());
   disposables.push(new CommitAll());
+  disposables.push(new ShowLogForPath());
 }

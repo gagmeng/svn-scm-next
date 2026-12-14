@@ -13,11 +13,17 @@ export function run(): Promise<void> {
 
   const testsRoot = path.resolve(__dirname, "..");
 
+  // `SVN_TEST_GREP=logTablePanel` runs a single file while diagnosing one
+  // failure; the full suite stays the default.
+  const grep = process.env.SVN_TEST_GREP;
+
   return new Promise((c, e) => {
     glob("**/**.test.js", { cwd: testsRoot })
       .then(files => {
         // Add files to the test suite
-        files.forEach((f: string) => mocha.addFile(path.resolve(testsRoot, f)));
+        files
+          .filter(f => !grep || f.includes(grep))
+          .forEach((f: string) => mocha.addFile(path.resolve(testsRoot, f)));
 
         try {
           // Run the mocha test

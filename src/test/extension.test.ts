@@ -39,4 +39,33 @@ suite("Extension Tests", () => {
       done();
     }
   });
+
+  // Regression test: the log view's commands are registered by
+  // `RepoLogProvider`'s constructor. A throw anywhere in that constructor
+  // (or in a provider constructed before it) used to leave them missing, and
+  // "Show log for this file/folder" then failed with
+  // "command 'svn.repolog.showPathLog' not found".
+  test("registers every SVN log command", async () => {
+    const allCommands = await vscode.commands.getCommands(true);
+    const logCommands = [
+      "svn.repolog.refresh",
+      "svn.repolog.addrepolike",
+      "svn.repolog.openRepoLog",
+      "svn.repolog.remove",
+      "svn.repolog.openDiff",
+      "svn.repolog.openFileRemote",
+      "svn.repolog.openFileLocal",
+      "svn.repolog.copymsg",
+      "svn.repolog.copyrevision",
+      "svn.repolog.revertRevision",
+      "svn.repolog.updateTo",
+      "svn.repolog.revertPathTo",
+      "svn.repolog.compareWith",
+      "svn.repolog.showPathLog",
+      "svn.showLogForPath"
+    ];
+
+    const missing = logCommands.filter(c => !allCommands.includes(c));
+    assert.deepStrictEqual(missing, [], `missing commands: ${missing}`);
+  });
 });

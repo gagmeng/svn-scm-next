@@ -3,7 +3,7 @@
   "description": "Integrated Subversion source control (Modified version with hooks and exclude overrides)",
   "views.scm.incomingChanges.name": "Incoming Changes",
   "views.scm.branchchanges.name": "Branch Changes",
-
+  "views.scm.repolog.name": "SVN Log",
   "command.svn.add.title": "Add",
   "command.svn.addToIgnoreExplorer.title": "Ignore file/ext from SVN (svn:ignore)",
   "command.svn.addToIgnoreSCM.title": "Ignore file/ext from SVN (svn:ignore)",
@@ -17,6 +17,16 @@
   "command.svn.commitWithMessage.title": "Commit Changes",
   "command.svn.deleteUnversioned.title": "Delete selected files",
   "command.svn.log.title": "Show commit messages",
+  "command.svn.repolog.refresh.title": "Refresh log",
+  "command.svn.repolog.addrepolike.title": "Add log source",
+  "command.svn.repolog.openRepoLog.title": "Show log for repository root",
+  "command.svn.repolog.remove.title": "Remove log source",
+  "command.svn.repolog.openDiff.title": "Show changes",
+  "command.svn.repolog.openFileRemote.title": "Open file at this revision",
+  "command.svn.repolog.openFileLocal.title": "Open local file",
+  "command.svn.repolog.copymsg.title": "Copy commit message",
+  "command.svn.repolog.copyrevision.title": "Copy revision number",
+  "command.svn.showLogForPath.title": "Show log for this file/folder",
   "command.svn.merge.title": "Merge",
   "command.svn.openChangeBase.title": "Open Changes with BASE",
   "command.svn.openChangeHead.title": "Open Changes with HEAD",
@@ -33,7 +43,6 @@
   "command.svn.remove.title": "Remove Selected",
   "command.svn.removeUnversioned.title": "Remove unversioned files",
   "command.svn.renameExplorer.title": "Rename with SVN",
-
   "command.svn.openMergeEditor.title": "Open in Merge Editor",
   "command.svn.resolve.title": "Resolve conflicts for selected",
   "command.svn.resolveAll.title": "Resolve all conflicts",
@@ -65,7 +74,6 @@
   "command.svn.blame.clear.title": "Clear Blame Annotations",
   "command.svn.blame.traceRevision.title": "Trace Previous Revision",
   "command.svn.blame.tracePreviousRevision.title": "Trace from Previous Revision",
-
   "configuration.title": "SVN",
   "configuration.svn.ai.enabled.description": "Enable AI-powered commit message generation using VS Code Language Model API (e.g., GitHub Copilot)",
   "configuration.svn.ai.model.description": "Specify the language model to use in 'vendor/family' format (e.g., 'copilot/gpt-4o'). Leave null to auto-select the first available model.",
@@ -120,5 +128,13 @@
   "configuration.svn.sourceControl.ignoreSearchExclude.description": "Ignore VSCode's 'search.exclude' settings, only use SVN's own ignore rules. This prevents files excluded from VSCode's search from being excluded from SVN operations.",
   "configuration.svn.hooks.commands.description": "Hook commands for SVN operations. Each hook has a 'hook' name (e.g., preAdd, postAdd, preRemove, postRemove, preCommit, postCommit, preRevert, postRevert, preUpdate, postUpdate) and a 'command' to execute. Supports variables: $(file), $(fileName), $(fileBaseName), $(fileExt), $(fileDir), $(files), $(cwd), $(svnPath).",
   "configuration.svn.hooks.commands.items.properties.hook.description": "Hook name: 'pre' or 'post' + SVN command name (e.g., preAdd, postAdd, preRemove, postRemove, preCommit, postCommit, preRevert, postRevert, preUpdate, postUpdate)",
-  "configuration.svn.hooks.commands.items.properties.command.description": "Command to execute. Supports variables: $(svnPath), $(file), $(fileName), $(fileBaseName), $(fileExt), $(fileDir), $(files), $(cwd)"
+  "configuration.svn.hooks.commands.items.properties.command.description": "Command to execute. Supports variables: $(svnPath), $(file), $(fileName), $(fileBaseName), $(fileExt), $(fileDir), $(files), $(cwd)",
+  "command.svn.repolog.revertRevision.title": "Undo this revision",
+  "command.svn.repolog.updateTo.title": "Update to this revision",
+  "command.svn.repolog.revertPathTo.title": "Revert file to this revision",
+  "command.svn.repolog.compareWith.title": "Compare with revision…",
+  "command.svn.repolog.openTable.title": "Open log table in sidebar",
+  "command.svn.repolog.openTableInEditor.title": "Open log table in editor tab",
+  "command.svn.repolog.viewInEditor.title": "Open in editor tab",
+  "views.scm.repologTable.name": "SVN Log Table"
 }

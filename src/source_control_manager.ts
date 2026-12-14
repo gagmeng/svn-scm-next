@@ -15,6 +15,7 @@ import {
   ConstructorPolicy,
   RepositoryChangeEvent,
   IOpenRepository,
+  ISvnInfo,
   RepositoryState
 } from "./common/types";
 import { debounce } from "./decorators";
@@ -349,6 +350,28 @@ export class SourceControlManager implements IDisposable {
 
   public async getRemoteRepository(uri: Uri): Promise<RemoteRepository> {
     return RemoteRepository.open(this.svn, uri);
+  }
+
+  /**
+   * `svn info` for a local path that is not (yet) an open repository.
+   *
+   * Used by the log view's "add log source" for a path outside every open
+   * working copy. Returns `undefined` when the path is not versioned — `svn
+   * info` reports that with exit code 0 and an empty `<info>`, so the absence
+   * of a URL is the real signal.
+   */
+  public async getInfoForLocalPath(
+    fsPath: string
+  ): Promise<ISvnInfo | undefined> {
+    try {
+      const repository = await this.svn.open(fsPath, fsPath);
+      const info = await repository.getInfo("", undefined, true);
+
+      return info.url ? info : undefined;
+    } catch (error) {
+      console.warn("SVN: unable to read info for", fsPath, error);
+      return undefined;
+    }
   }
 
   public getRepository(hint: any): Repository | null {
