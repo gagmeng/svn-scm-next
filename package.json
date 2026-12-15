@@ -2,7 +2,7 @@
   "name": "svn-scm-next",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "2.24.0",
+  "version": "2.25.0",
   "publisher": "gagmeng",
   "engines": {
     "vscode": "^1.120.0"
@@ -50,7 +50,7 @@
     "style-check": "npx prettier --check \"src/**/*.ts\"",
     "style-fix": "npx prettier --write \"src/**/*.ts\"",
     "test": "node ./out/test/runTest.js",
-    "test-compile": "tsc -p ./",
+    "test-compile": "tsc -p ./ && npm run build:css",
     "tools:genReadme": "node ./out/tools/generateConfigSectionForReadme.js",
     "vscode:prepublish": "npm run lint && npm run build",
     "watch:css": "npm run build:css -- -w"
@@ -72,7 +72,7 @@
     "@types/xml2js": "^0.4.14",
     "@typescript-eslint/eslint-plugin": "^8.30.0",
     "@typescript-eslint/parser": "^8.30.0",
-    "@vscode/test-electron": "^2.5.2",
+    "@vscode/test-electron": "^3.1.0",
     "chardet": "^2.1.0",
     "dayjs": "^1.11.13",
     "decache": "^4.6.2",
@@ -127,18 +127,11 @@
           "visibility": "hidden"
         },
         {
-          "id": "repolog",
+          "id": "repologTable",
+          "type": "webview",
           "name": "%views.scm.repolog.name%",
           "icon": "icons/subversion-logo.svg",
           "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "id": "repologTable",
-          "type": "webview",
-          "name": "%views.scm.repologTable.name%",
-          "icon": "icons/subversion-logo.svg",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0",
-          "visibility": "collapsed"
         }
       ]
     },
@@ -294,6 +287,11 @@
         "category": "SVN"
       },
       {
+        "command": "svn.previewCommitFile",
+        "title": "%command.svn.previewCommitFile.title%",
+        "category": "SVN"
+      },
+      {
         "command": "svn.repolog.refresh",
         "title": "%command.svn.repolog.refresh.title%",
         "category": "SVN",
@@ -360,12 +358,6 @@
         "command": "svn.repolog.compareWith",
         "title": "%command.svn.repolog.compareWith.title%",
         "category": "SVN"
-      },
-      {
-        "command": "svn.repolog.openTable",
-        "title": "%command.svn.repolog.openTable.title%",
-        "category": "SVN",
-        "icon": "$(table)"
       },
       {
         "command": "svn.repolog.openTableInEditor",
@@ -582,6 +574,48 @@
         "command": "svn.blame.tracePreviousRevision",
         "title": "%command.svn.blame.tracePreviousRevision.title%",
         "category": "SVN"
+      },
+      {
+        "command": "svn.applyPatch",
+        "title": "%command.svn.applyPatch.title%",
+        "category": "SVN",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "svn.manageCredentials",
+        "title": "%command.svn.manageCredentials.title%",
+        "category": "SVN",
+        "icon": "$(key)"
+      },
+      {
+        "command": "svn.searchLogAdvanced",
+        "title": "%command.svn.searchLogAdvanced.title%",
+        "category": "SVN",
+        "icon": "$(search)"
+      },
+      {
+        "command": "svn.unlock",
+        "title": "%command.svn.unlock.title%",
+        "category": "SVN",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "svn.manageLocks",
+        "title": "%command.svn.manageLocks.title%",
+        "category": "SVN",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "svn.editIgnores",
+        "title": "%command.svn.editIgnores.title%",
+        "category": "SVN",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "svn.editExternals",
+        "title": "%command.svn.editExternals.title%",
+        "category": "SVN",
+        "icon": "$(link-external)"
       }
     ],
     "menus": {
@@ -604,10 +638,6 @@
         },
         {
           "command": "svn.repolog.openFileLocal",
-          "when": "false"
-        },
-        {
-          "command": "svn.repolog.remove",
           "when": "false"
         },
         {
@@ -821,6 +851,34 @@
         {
           "command": "svn.repolog.compareWith",
           "when": "false"
+        },
+        {
+          "command": "svn.applyPatch",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.manageCredentials",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.searchLogAdvanced",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.unlock",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.manageLocks",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.editIgnores",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.editExternals",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
         }
       ],
       "view/title": [
@@ -841,28 +899,23 @@
         },
         {
           "command": "svn.repolog.refresh",
-          "when": "view == repolog",
+          "when": "view == repologTable",
           "group": "navigation@1"
         },
         {
           "command": "svn.repolog.addrepolike",
-          "when": "view == repolog",
+          "when": "view == repologTable",
           "group": "navigation@2"
         },
         {
           "command": "svn.repolog.openRepoLog",
-          "when": "view == repolog && svnOpenRepositoryCount != 0",
+          "when": "view == repologTable && svnOpenRepositoryCount != 0",
           "group": "navigation@3"
-        },
-        {
-          "command": "svn.repolog.openTable",
-          "when": "view == repolog",
-          "group": "navigation@4"
         },
         {
           "command": "svn.repolog.viewInEditor",
           "when": "view == repologTable",
-          "group": "navigation@1"
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [
@@ -881,61 +934,6 @@
         {
           "command": "svn.openChangeHead",
           "when": "view == incomingChanges && viewItem == incomingChange:modified"
-        },
-        {
-          "command": "svn.repolog.remove",
-          "when": "view == repolog && viewItem == userrepo",
-          "group": "1_modification"
-        },
-        {
-          "command": "svn.repolog.refresh",
-          "when": "view == repolog && viewItem =~ /.*repo/",
-          "group": "1_modification"
-        },
-        {
-          "command": "svn.repolog.openDiff",
-          "when": "view == repolog && viewItem == diffable",
-          "group": "navigation@1"
-        },
-        {
-          "command": "svn.repolog.openFileRemote",
-          "when": "view == repolog && viewItem == diffable",
-          "group": "0_open@1"
-        },
-        {
-          "command": "svn.repolog.openFileLocal",
-          "when": "view == repolog && viewItem == diffable",
-          "group": "0_open@2"
-        },
-        {
-          "command": "svn.repolog.copymsg",
-          "when": "view == repolog && viewItem == commit",
-          "group": "1_modification@1"
-        },
-        {
-          "command": "svn.repolog.copyrevision",
-          "when": "view == repolog && viewItem == commit",
-          "group": "1_modification@2"
-        },
-        {
-          "command": "svn.repolog.revertRevision",
-          "when": "view == repolog && viewItem == commit && svnOpenRepositoryCount != 0",
-          "group": "2_workcopy@1"
-        },
-        {
-          "command": "svn.repolog.updateTo",
-          "when": "view == repolog && viewItem == commit && svnOpenRepositoryCount != 0",
-          "group": "2_workcopy@2"
-        },
-        {
-          "command": "svn.repolog.revertPathTo",
-          "when": "view == repolog && viewItem == diffable && svnOpenRepositoryCount != 0",
-          "group": "2_workcopy@1"
-        },
-        {
-          "command": "svn.repolog.compareWith",
-          "when": "view == repolog && viewItem == diffable",
-          "group": "navigation@2"
         }
       ],
       "scm/title": [
@@ -1002,6 +1000,16 @@
         {
           "command": "svn.shelveList",
           "when": "config.svn.enabled && scmProvider == svn && isSvn110orGreater"
+        },
+        {
+          "command": "svn.applyPatch",
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "navigation"
+        },
+        {
+          "command": "svn.searchLogAdvanced",
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "navigation"
         }
       ],
       "scm/sourceControl": [
@@ -1198,6 +1206,26 @@
           "command": "svn.showLogForPath",
           "group": "9_svn",
           "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.unlock",
+          "group": "9_svn@1",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.manageLocks",
+          "group": "9_svn@2",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.editIgnores",
+          "group": "9_svn@3",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.editExternals",
+          "group": "9_svn@4",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
         }
       ],
       "editor/context": [
@@ -1215,6 +1243,11 @@
           "command": "svn.blame.tracePreviousRevision",
           "group": "svn@2",
           "when": "config.svn.enabled && svnBlameActive && resourceScheme == svn"
+        },
+        {
+          "command": "svn.manageLocks",
+          "group": "svn@3",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && resourceScheme == file"
         }
       ]
     },
@@ -1574,6 +1607,23 @@
             ]
           },
           "scope": "resource"
+        },
+        "svn.inlineBlame.enabled": {
+          "type": "boolean",
+          "description": "%configuration.svn.inlineBlame.enabled.description%",
+          "default": true
+        },
+        "svn.ai.useHistoryStyle": {
+          "type": "boolean",
+          "description": "%configuration.svn.ai.useHistoryStyle.description%",
+          "default": true
+        },
+        "svn.ai.historyCount": {
+          "type": "number",
+          "description": "%configuration.svn.ai.historyCount.description%",
+          "default": 10,
+          "minimum": 0,
+          "maximum": 50
         }
       }
     },

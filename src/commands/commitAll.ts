@@ -1,8 +1,8 @@
-import { l10n, window } from "vscode";
-import { Command } from "./command";
-import { SourceControlManager } from "../source_control_manager";
-import { commands } from "vscode";
+import { commands, l10n, window } from "vscode";
+import { stagedCommit } from "../helpers/commitPaths";
 import { inputCommitMessage } from "../messages";
+import { SourceControlManager } from "../source_control_manager";
+import { Command } from "./command";
 
 export class CommitAll extends Command {
   constructor() {
@@ -10,82 +10,44 @@ export class CommitAll extends Command {
   }
 
   public async execute() {
-    const sourceControlManager = (await commands.executeCommand(
-      "svn.getSourceControlManager",
-      ""
-    )) as SourceControlManager;
-
-    const repositories = sourceControlManager.repositories.filter(
-      r => r.stagedChanges.resourceStates.length > 0
+    const manager = await commands.executeCommand<SourceControlManager>(
+      "svn.getSourceControlManager"
     );
-
-    if (repositories.length === 0) {
+    const groups = manager.repositories
+      .map(stagedCommit)
+      .filter(group => group.paths.length);
+    if (!groups.length) {
       window.showInformationMessage(
         l10n.t("No staged changes in any repository.")
       );
       return;
     }
 
-    // Must prompt: the front of `inputCommitMessage` replaces a falsy message
-    // with the configured template (possibly `undefined`), and with
-    // `promptNew: false` the whole call would resolve to `undefined` and this
-    // command would silently do nothing when no template is configured.
-    const message = await inputCommitMessage(
-      "",
-      true,
-      repositories.flatMap(r =>
-        r.stagedChanges.resourceStates.map(s => s.resourceUri.fsPath)
-      )
-    );
+    const message = await inputCommitMessage("", true, groups);
     if (message === undefined) {
       return;
     }
 
-    const results: Array<{ root: string; success: boolean; message: string }> =
-      [];
-
-    for (const repository of repositories) {
+    const failed: string[] = [];
+    for (const group of groups) {
       try {
-        const filePaths = repository.stagedChanges.resourceStates.map(
-          s => s.resourceUri.fsPath
-        );
-        const result = await repository.commitFiles(message, filePaths);
-        results.push({
-          root: repository.root,
-          success: true,
-          message: result
-        });
-        // Clear staged state after successful commit
-        repository.stagedUris.clear();
-        repository.saveStagedUris();
-        await repository.updateModelState();
-      } catch (error: unknown) {
-        results.push({
-          root: repository.root,
-          success: false,
-          message: String(error)
-        });
+        await group.commit(message);
+      } catch (error) {
+        failed.push(group.root);
+        console.error(error);
       }
     }
-
-    const succeeded = results.filter(r => r.success).length;
-    const failed = results.filter(r => !r.success).length;
-
-    if (failed === 0) {
+    if (!failed.length) {
       window.showInformationMessage(
-        l10n.t("Committed {0} repository(ies) successfully.", succeeded)
+        l10n.t("Committed {0} repository(ies) successfully.", groups.length)
       );
     } else {
-      const failedRoots = results
-        .filter(r => !r.success)
-        .map(r => r.root)
-        .join(", ");
       window.showWarningMessage(
         l10n.t(
           "Committed {0} repository(ies), {1} failed: {2}",
-          succeeded,
-          failed,
-          failedRoots
+          groups.length - failed.length,
+          failed.length,
+          failed.join(", ")
         )
       );
     }

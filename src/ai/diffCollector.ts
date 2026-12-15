@@ -3,6 +3,9 @@
 import { Repository } from "../repository";
 import { Resource } from "../resource";
 import { Status } from "../common/types";
+import { detectEncoding } from "../encoding";
+import { configuration } from "../helpers/configuration";
+import { iconv } from "../vscodeModules";
 
 const MAX_DIFF_LENGTH = 10000;
 
@@ -38,6 +41,54 @@ function stripBinarySections(diff: string): string {
 }
 
 /**
+ * Split a raw `svn diff` buffer into one chunk per file. Each file section
+ * starts with `Index: <path>` at the beginning of a line; the marker bytes
+ * are ASCII, so scanning the undecoded buffer is safe regardless of the
+ * encodings the individual file contents use.
+ */
+export function splitDiffSegments(buffer: Buffer): Buffer[] {
+  const marker = Buffer.from("Index: ", "ascii");
+  const segments: Buffer[] = [];
+  let start = 0;
+
+  for (let i = 0; i + marker.length <= buffer.length; i++) {
+    if (
+      buffer[i] === 0x49 /* 'I' */ &&
+      (i === 0 || buffer[i - 1] === 0x0a) /* '\n' */ &&
+      buffer.subarray(i, i + marker.length).equals(marker)
+    ) {
+      if (i > start) {
+        segments.push(buffer.subarray(start, i));
+      }
+      start = i;
+    }
+  }
+  segments.push(buffer.subarray(start));
+
+  return segments.filter(segment => segment.length > 0);
+}
+
+/**
+ * Decode one file's diff section. Different files in the same working copy
+ * legitimately use different encodings (a GBK legacy module next to UTF-8
+ * TypeScript), so each segment is detected on its own — a single encoding
+ * for the whole diff would mojibake the minority files.
+ */
+export function decodeSegment(segment: Buffer): string {
+  let encoding: string | null = detectEncoding(segment);
+
+  if (!encoding) {
+    encoding = configuration.get<string>("default.encoding");
+  }
+
+  if (!encoding || !iconv.encodingExists(encoding)) {
+    encoding = "utf8";
+  }
+
+  return iconv.decode(segment, encoding);
+}
+
+/**
  * Collect diff content from the staged changes in the repository
  */
 export async function collectDiff(repository: Repository): Promise<string> {
@@ -56,17 +107,22 @@ export async function collectDiff(repository: Repository): Promise<string> {
   }
 
   const buffer = await repository.patchBuffer(filePaths);
-  let diff = stripBinarySections(buffer.toString("utf8"));
+  // The buffer arrives undecoded; `toString("utf8")` on it produced mojibake
+  // for every non-UTF-8 source file, which the language model then echoed.
+  const diff = stripBinarySections(
+    splitDiffSegments(buffer).map(decodeSegment).join("")
+  );
 
   if (diff.length > MAX_DIFF_LENGTH) {
     // Keep both the head and the tail: the head carries the file list and
     // early hunks, the tail often carries the most recent changes. Truncating
     // only the head would silently drop the latter.
     const half = Math.floor(MAX_DIFF_LENGTH / 2);
-    diff =
+    return (
       diff.substring(0, half) +
       "\n... (truncated) ...\n" +
-      diff.substring(diff.length - half);
+      diff.substring(diff.length - half)
+    );
   }
 
   return diff;

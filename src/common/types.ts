@@ -50,6 +50,13 @@ export interface ISvnInfo {
    * parser keeps the raw shape (single object or array).
    */
   conflict?: ISvnConflict | ISvnConflict[];
+  /** Present when the file carries an SVN file lock. */
+  lock?: {
+    token?: string;
+    owner?: string;
+    comment?: string;
+    created?: string;
+  };
 }
 
 export interface ISvnConflict {
@@ -123,6 +130,7 @@ export enum RepositoryState {
 export enum Operation {
   Add = "Add",
   AddChangelist = "AddChangelist",
+  ApplyPatch = "ApplyPatch",
   Changes = "Changes",
   CleanUp = "CleanUp",
   Commit = "Commit",
@@ -246,7 +254,9 @@ export interface ICpOptions extends SpawnOptions {
   signal?: AbortSignal;
   /**
    * Milliseconds before the spawned SVN process is killed and the call rejects
-   * with `ETIMEDOUT`. Defaults to 60000; pass 0 to wait indefinitely.
+   * with `ETIMEDOUT`. No timeout is applied unless the caller passes one:
+   * commit/update/checkout legitimately run for a long time, so only callers
+   * that must not hang (e.g. background status scans) set this.
    */
   timeout?: number;
 }

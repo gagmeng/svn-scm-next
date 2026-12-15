@@ -2,7 +2,8 @@ import * as assert from "assert";
 import {
   buildBatchCommandLine,
   buildCommandArgs,
-  quoteForCmd
+  quoteForCmd,
+  usesPerFileVariables
 } from "../helpers/hooks";
 
 /**
@@ -311,6 +312,45 @@ suite("Hook Tests - buildCommandArgs", () => {
       ]);
       // The `&` has to be inside the quoted argument, not between arguments.
       assert.equal(line, 'C:\\p\\hook.cmd "C:\\tmp\\a&calc.ts"');
+    });
+  });
+
+  /**
+   * Run frequency is decided by the variables a command references: per-file
+   * variables mean once per file, anything else means once per operation.
+   * These tests pin the classification behind that rule.
+   */
+  suite("per-file vs per-operation classification", () => {
+    for (const variable of [
+      "file",
+      "fileName",
+      "fileBaseName",
+      "fileExt",
+      "fileDir"
+    ]) {
+      test(`$(${variable}) forces one run per file`, () => {
+        assert.equal(usesPerFileVariables(`echo $(${variable})`), true);
+      });
+    }
+
+    test("$(files) alone runs once per operation", () => {
+      assert.equal(usesPerFileVariables("echo $(files)"), false);
+    });
+
+    test("$(cwd) and $(svn) alone run once per operation", () => {
+      assert.equal(usesPerFileVariables('"$(svn)" add $(cwd)'), false);
+    });
+
+    test("no variables at all runs once per operation", () => {
+      assert.equal(usesPerFileVariables("npm run lint"), false);
+    });
+
+    test("a per-file variable anywhere in the command wins", () => {
+      assert.equal(usesPerFileVariables("echo $(files) $(fileName)"), true);
+    });
+
+    test("unknown variables do not force per-file runs", () => {
+      assert.equal(usesPerFileVariables("echo $(now)"), false);
     });
   });
 });

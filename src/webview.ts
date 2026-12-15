@@ -1,0 +1,31 @@
+import * as path from "path";
+import { Uri, Webview } from "vscode";
+
+// tsc 与 Webpack 都把本模块放在扩展的 out 根目录。
+export function stylesheet(
+  view: Webview,
+  name: "commit-message" | "log-table"
+): string {
+  const file = Uri.file(path.join(__dirname, "..", "css", `${name}.css`));
+  return view.asWebviewUri(file).toString();
+}
+
+const entities: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;"
+};
+
+export function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, c => entities[c]);
+}
+
+// 避免提交说明或翻译中的结束标签提前关闭 script。
+export function toScriptJson(value: unknown): string {
+  return JSON.stringify(value ?? null).replace(
+    /[<>&\u2028\u2029]/g,
+    c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}

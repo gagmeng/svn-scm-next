@@ -1,5 +1,5 @@
 import { Command } from "./command";
-import { window, Uri, commands, ProgressLocation } from "vscode";
+import { window, Uri, commands, ProgressLocation, l10n } from "vscode";
 import { Repository } from "../repository";
 import { tempSvnFs } from "../temp_svn_fs";
 
@@ -53,7 +53,9 @@ export class SearchLogByText extends Command {
             return false;
           }
 
-          window.showErrorMessage(`Unable to search log: ${error}`);
+          window.showErrorMessage(
+            l10n.t("Unable to search log: {0}", String(error))
+          );
           return false;
         }
       }

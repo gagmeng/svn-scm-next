@@ -1,7 +1,7 @@
 // Only this file is allowed to import VSCode modules
 // tslint:disable: import-blacklist
 
-import { env, window } from "vscode";
+import { env, window, l10n } from "vscode";
 
 declare const __webpack_require__: typeof require;
 declare const __non_webpack_require__: typeof require;
@@ -27,7 +27,7 @@ function getNodeModule<T>(moduleName: string, showError = true): T | undefined {
   }
 
   if (showError) {
-    window.showErrorMessage(`Missing dependency: ${moduleName}`);
+    window.showErrorMessage(l10n.t("Missing dependency: {0}", moduleName));
   }
 
   return undefined;

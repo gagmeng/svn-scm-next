@@ -1,4 +1,4 @@
-import { commands, window } from "vscode";
+import { commands, window, l10n } from "vscode";
 import { configuration } from "../helpers/configuration";
 import { SourceControlManager } from "../source_control_manager";
 import { fixPathSeparator } from "../util";
@@ -24,7 +24,7 @@ export class Upgrade extends Command {
     const no = "No";
     const neverShowAgain = "Don't Show Again";
     const choice = await window.showWarningMessage(
-      "You want upgrade the working copy (svn upgrade)?",
+      l10n.t("You want upgrade the working copy (svn upgrade)?"),
       yes,
       no,
       neverShowAgain
@@ -39,11 +39,16 @@ export class Upgrade extends Command {
         await sourceControlManager.upgradeWorkingCopy(folderPath);
 
       if (upgraded) {
-        window.showInformationMessage(`Working copy "${folderPath}" upgraded`);
+        window.showInformationMessage(
+          l10n.t('Working copy "{0}" upgraded', folderPath)
+        );
         sourceControlManager.tryOpenRepository(folderPath);
       } else {
         window.showErrorMessage(
-          `Error on upgrading working copy "${folderPath}". See log for more detail`
+          l10n.t(
+            'Error on upgrading working copy "{0}". See log for more detail',
+            folderPath
+          )
         );
       }
     } else if (choice === neverShowAgain) {

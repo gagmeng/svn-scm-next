@@ -6,6 +6,7 @@ import {
   Event,
   EventEmitter,
   ExtensionContext,
+  l10n,
   Uri,
   window,
   workspace,
@@ -541,7 +542,7 @@ export class SourceControlManager implements IDisposable {
         repository
       };
     });
-    const placeHolder = "Choose a repository";
+    const placeHolder = l10n.t("Select a repository");
     const pick = await window.showQuickPick(picks, { placeHolder });
 
     return pick && pick.repository;

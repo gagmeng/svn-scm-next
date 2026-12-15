@@ -1,4 +1,4 @@
-import { window } from "vscode";
+import { window, l10n } from "vscode";
 import { selectBranch } from "../helpers/branch";
 import { Repository } from "../repository";
 import { handleSvnError } from "../svnErrorHandler";
@@ -41,8 +41,9 @@ export class SwitchBranch extends Command {
             err.stderrFormated.includes("ignore-ancestry")
           ) {
             const answer = await window.showErrorMessage(
-              "Seems like these branches don't have a common ancestor. " +
-                " Do you want to retry with '--ignore-ancestry' option?",
+              l10n.t(
+                "Seems like these branches don't have a common ancestor. "
+              ) + " Do you want to retry with '--ignore-ancestry' option?",
               "Yes",
               "No"
             );

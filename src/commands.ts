@@ -60,12 +60,21 @@ import { Unstage } from "./commands/unstage";
 import { StageAll } from "./commands/stageAll";
 import { UnstageAll } from "./commands/unstageAll";
 import { BlameProvider } from "./blameProvider";
+import { InlineBlameProvider } from "./inlineBlameProvider";
+import { ApplyPatch } from "./commands/applyPatch";
+import { ManageCredentials } from "./commands/manageCredentials";
+import { SearchLogAdvanced } from "./commands/searchLogAdvanced";
+import { Unlock } from "./commands/unlock";
+import { ManageLocks } from "./commands/manageLocks";
+import { EditIgnores } from "./commands/editIgnores";
+import { EditExternals } from "./commands/editExternals";
 import { Shelve } from "./commands/shelve";
 import { Unshelve } from "./commands/unshelve";
 import { ShelveList } from "./commands/shelveList";
 import { UpdateAll } from "./commands/updateAll";
 import { CommitAll } from "./commands/commitAll";
 import { ShowLogForPath } from "./commands/showLogForPath";
+import { PreviewCommitFile } from "./commands/previewCommitFile";
 
 export function registerCommands(
   sourceControlManager: SourceControlManager,
@@ -79,6 +88,7 @@ export function registerCommands(
   disposables.push(new OpenFile());
   disposables.push(new PromptAuth());
   disposables.push(new CommitWithMessage());
+  disposables.push(new PreviewCommitFile());
   disposables.push(new Add());
   disposables.push(new ChangeList());
   disposables.push(new Refresh());
@@ -139,4 +149,12 @@ export function registerCommands(
   disposables.push(new UpdateAll());
   disposables.push(new CommitAll());
   disposables.push(new ShowLogForPath());
+  disposables.push(new ApplyPatch());
+  disposables.push(new ManageCredentials());
+  disposables.push(new SearchLogAdvanced());
+  disposables.push(new Unlock());
+  disposables.push(new ManageLocks());
+  disposables.push(new EditIgnores());
+  disposables.push(new EditExternals());
+  disposables.push(new InlineBlameProvider(sourceControlManager));
 }

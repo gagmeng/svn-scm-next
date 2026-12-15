@@ -1,4 +1,4 @@
-import { commands, Uri, window } from "vscode";
+import { commands, Uri, window, l10n } from "vscode";
 import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
@@ -20,13 +20,13 @@ export class ShowLogForPath extends Command {
     const uri = this.toUri(arg) ?? this.getUriFromActiveTab();
 
     if (!uri) {
-      window.showWarningMessage("Select a file or folder first");
+      window.showWarningMessage(l10n.t("Select a file or folder first"));
       return;
     }
 
     if (uri.scheme !== "file") {
       window.showWarningMessage(
-        "Only files in the working copy can be logged this way"
+        l10n.t("Only files in the working copy can be logged this way")
       );
       return;
     }

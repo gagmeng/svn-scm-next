@@ -33,6 +33,10 @@ export async function handleSvnError(
   const code = error.svnErrorCode;
 
   switch (code) {
+    case svnErrorCodes.Cancelled:
+      // The user asked for this: nothing failed, so say nothing.
+      break;
+
     case svnErrorCodes.AuthorizationFailed:
       // `Repository.retryRun` already tried every stored credential and
       // prompted up to MAX_AUTH_PROMPTS times. Reaching here means either all

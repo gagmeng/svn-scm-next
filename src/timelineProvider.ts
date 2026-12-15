@@ -20,7 +20,12 @@ import { ISvnLogEntry } from "./common/types";
 import { SourceControlManager } from "./source_control_manager";
 import { tempSvnFs } from "./temp_svn_fs";
 import { dispose } from "./util";
-import { getCommitToolTip, getLimit } from "./historyView/common";
+import {
+  getCommitToolTip,
+  getLimit,
+  getCommitDescription,
+  getCommitLabel
+} from "./historyView/common";
 
 class SvnTimelineItem extends TimelineItem {
   constructor(
@@ -79,7 +84,7 @@ export class SvnTimelineProvider implements Disposable {
             });
           } catch (e) {
             window.showErrorMessage(
-              `Failed to open diff: ${(e as Error).message}`
+              l10n.t("Failed to open diff: {0}", (e as Error).message)
             );
           }
         }
@@ -107,7 +112,7 @@ export class SvnTimelineProvider implements Disposable {
             });
           } catch (e) {
             window.showErrorMessage(
-              `Failed to open file: ${(e as Error).message}`
+              l10n.t("Failed to open file: {0}", (e as Error).message)
             );
           }
         }
@@ -251,10 +256,7 @@ export class SvnTimelineProvider implements Disposable {
           : (parseInt(entry.revision, 10) - 1).toString();
 
       const date = entry.date ? new Date(entry.date) : new Date();
-      const label = entry.msg
-        ? entry.msg.split(/\r?\n/, 1)[0]
-        : `<r${entry.revision}>`;
-
+      const label = getCommitLabel(entry);
       const item = new SvnTimelineItem(
         entry.revision,
         previousRevision,
@@ -267,16 +269,14 @@ export class SvnTimelineProvider implements Disposable {
       // Icon
       item.iconPath = new ThemeIcon("git-commit");
 
-      // Description: revision and relative time
-      const relativeDate = this.getRelativeDate(date);
-      item.description = `r${entry.revision}, ${relativeDate}`;
+      item.description = getCommitDescription(entry);
 
       // Tooltip
       item.tooltip = getCommitToolTip(entry);
 
       // Command: open diff
       item.command = {
-        title: l10n.t("Open Diff"),
+        title: l10n.t("Show changes"),
         command: "svn.timeline.openDiff",
         arguments: [item, uri]
       };
@@ -297,48 +297,5 @@ export class SvnTimelineProvider implements Disposable {
       items,
       paging: { cursor }
     };
-  }
-
-  private getRelativeDate(date: Date): string {
-    const now = Date.now();
-    const diffMs = now - date.getTime();
-
-    if (diffMs < 0) {
-      return l10n.t("just now");
-    }
-
-    const seconds = Math.floor(diffMs / 1000);
-    if (seconds < 60) {
-      return l10n.t("{0} seconds ago", seconds);
-    }
-
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) {
-      return minutes === 1
-        ? l10n.t("1 minute ago")
-        : l10n.t("{0} minutes ago", minutes);
-    }
-
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) {
-      return hours === 1
-        ? l10n.t("1 hour ago")
-        : l10n.t("{0} hours ago", hours);
-    }
-
-    const days = Math.floor(hours / 24);
-    if (days < 30) {
-      return days === 1 ? l10n.t("1 day ago") : l10n.t("{0} days ago", days);
-    }
-
-    const months = Math.floor(days / 30);
-    if (months < 12) {
-      return months === 1
-        ? l10n.t("1 month ago")
-        : l10n.t("{0} months ago", months);
-    }
-
-    const years = Math.floor(days / 365);
-    return years === 1 ? l10n.t("1 year ago") : l10n.t("{0} years ago", years);
   }
 }

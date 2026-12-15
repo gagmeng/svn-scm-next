@@ -1,8 +1,11 @@
-import { commands, Disposable, l10n } from "vscode";
+import { commands, Disposable, l10n, Uri, window } from "vscode";
 import { ISvnLogEntry, ISvnLogEntryPath } from "../common/types";
+import { encodeForEditor, tempSvnFs } from "../temp_svn_fs";
 import {
   ILogSourceInfo,
   ILogTreeItem,
+  LogAction,
+  LogFailure,
   LogTreeItemKind,
   SvnPath,
   transform
@@ -33,6 +36,7 @@ export interface ITableState {
   readonly isComplete: boolean;
   readonly loading: boolean;
   readonly error: string | undefined;
+  readonly retryAction?: LogAction;
 }
 
 /** A command the webview asked for, with the row it was requested on. */
@@ -40,6 +44,8 @@ export interface IRowArgs {
   readonly revision: string;
   readonly path?: string;
   readonly action?: string;
+  /** For `compareRevisions`: the other end of the range (older one). */
+  readonly from?: string;
 }
 
 /** The message shape the webview sends back. */
@@ -74,10 +80,10 @@ export interface ITableMessage {
  */
 export class LogTableController implements Disposable {
   private activeKey: string | undefined;
-  private loading = false;
-  private error: string | undefined;
-  /** Paths already converted for the table, so a redraw does not rebuild them. */
-  private readonly pathCache = new Map<string, ITablePath[]>();
+  private request?: { key: string; action: LogAction };
+  private failure?: LogFailure;
+  // 版本号只在单个仓库内唯一。条目对象随刷新而替换，旧缓存可自动释放。
+  private readonly pathCache = new WeakMap<ISvnLogEntry, ITablePath[]>();
   private readonly disposables: Disposable[] = [];
   private lastState: ITableState | undefined;
   private disposed = false;
@@ -99,176 +105,128 @@ export class LogTableController implements Disposable {
     for (const d of this.disposables) {
       d.dispose();
     }
-    this.pathCache.clear();
   }
 
-  /** Handle one message from the webview. */
   public async handleMessage(message: ITableMessage) {
+    if (this.disposed) return;
+    // 切源后，上个文档排队的行操作不能落到新仓库的同号版本上。
+    if (
+      message.command !== "selectSource" &&
+      message.key !== undefined &&
+      message.key !== this.activeKey
+    )
+      return;
     switch (message.command) {
       case "ready":
-        // A freshly (re)created document asks for the current state; for a
-        // view that was collapsed and re-expanded this is the only signal.
-        //
-        // It also refreshes: the cached page was loaded when the source first
-        // appeared (or when the view was last shown), and commits made since
-        // then are not in it. Opening the table is a request for "the log as
-        // it is now", the way TortoiseSVN's Show Log always queries afresh —
-        // showing a stale page with no hint that newer revisions exist reads
-        // as "the table is broken".
         this.pickActiveSource();
-        await this.reloadActive();
-        return;
+        return this.load("refreshSource");
       case "selectSource":
-        if (message.key !== undefined) {
-          this.activeKey = message.key;
-          await this.ensureEntries();
-          this.postState();
-        }
-        return;
-      case "refreshSource":
-        if (this.activeKey !== undefined) {
-          this.pathCache.clear();
-          this.loading = true;
-          this.postState();
-          try {
-            await this.provider.reload(this.activeKey);
-            this.error = undefined;
-          } catch (e) {
-            this.error = errorText(e);
-          } finally {
-            this.loading = false;
-            this.postState();
-          }
+        if (message.key !== undefined && this.provider.getPage(message.key)) {
+          this.select(message.key);
+          return this.ensureEntries();
         }
         return;
       case "loadMore":
+      case "loadAll":
+      case "refreshSource":
+        return this.load(message.command);
+      case "cancelLoadAll":
         if (this.activeKey !== undefined) {
-          this.loading = true;
-          this.postState();
-          try {
-            await this.provider.loadMore(this.activeKey);
-            this.error = undefined;
-          } catch (e) {
-            this.error = errorText(e);
-          } finally {
-            this.loading = false;
-            this.postState();
-          }
+          this.provider.cancelLoadAll(this.activeKey);
         }
         return;
-      case "loadAll":
+      case "addSource":
+        // 树退役后这里是唯一的添加入口：provider 自己弹输入框、建源，
+        // 新源会通过 onDidChangeLogData 回到本控制器并自动选中。
+        return this.provider.addRepolikeGui();
+      case "removeSource":
         if (this.activeKey !== undefined) {
-          this.loading = true;
-          this.postState();
-          try {
-            await this.provider.loadAll(this.activeKey);
-            this.error = undefined;
-          } catch (e) {
-            this.error = errorText(e);
-          } finally {
-            this.loading = false;
-            this.postState();
-          }
+          this.provider.removeSource(this.activeKey);
         }
         return;
       case "runCommand":
-        if (message.action !== undefined && message.args !== undefined) {
+        if (message.action && message.args)
           await this.runCommand(message.action, message.args);
-        }
         return;
     }
   }
 
-  /** Re-send the current state, e.g. after the document was recreated. */
   public refresh(): void {
     this.postState();
   }
 
-  /**
-   * Default to the first configured source, and load it if it is still blank.
-   *
-   * A host opened before the tree was ever expanded finds `entries` empty;
-   * without this it would show "No revisions loaded yet" forever.
-   */
-  private async ensureActiveSource() {
-    this.pickActiveSource();
-    await this.ensureEntries();
+  private select(key: string | undefined) {
+    if (key === this.activeKey) return;
+    this.activeKey = key;
+    this.request = undefined;
+    this.failure = undefined;
+    // 命令面板的“移除日志源”没有行参数，需要知道当前视图在看哪个源。
+    this.provider.noteActiveSource(key);
   }
 
-  /** Select the first source unless the current one is still there. */
   private pickActiveSource() {
     const sources = this.provider.getSources();
-    if (
-      this.activeKey === undefined ||
-      !sources.some(s => s.key === this.activeKey)
-    ) {
-      this.activeKey = sources[0]?.key;
-    }
+    if (!sources.some(source => source.key === this.activeKey))
+      this.select(sources[0]?.key);
   }
 
-  /**
-   * Throw away the active source's page and fetch it again.
-   *
-   * The provider clears the entries first, so this is one `svn log` for the
-   * first page. Merging new revisions into the page that is already there
-   * would be cheaper, but the paging cursor is the last entry's revision:
-   * keeping old entries while new ones arrive at the top makes the next
-   * "load more" ask for the wrong range.
-   */
-  private async reloadActive() {
+  private async load(action: LogAction) {
     const key = this.activeKey;
-    if (key === undefined) {
+    if (!key || this.request || this.provider.getPage(key)?.loading) {
       this.postState();
       return;
     }
-
-    this.pathCache.clear();
-    this.loading = true;
+    const request = { key, action };
+    this.request = request;
+    this.failure = undefined;
     this.postState();
     try {
-      await this.provider.reload(key);
-      this.error = undefined;
-    } catch (e) {
-      this.error = errorText(e);
+      if (action === "refreshSource") await this.provider.reload(key);
+      else if (action === "loadAll") await this.provider.loadAll(key);
+      else await this.provider.loadMore(key);
+    } catch (error) {
+      // 跨视图共享的错误由 provider 持有；仅在请求尚未进入 provider 时本地兜底。
+      if (this.request === request && !this.provider.getPage(key)?.failure) {
+        this.failure = { message: errorText(error), action };
+      }
     } finally {
-      this.loading = false;
-      this.postState();
-    }
-  }
-
-  private async ensureEntries() {
-    if (this.activeKey === undefined) {
-      return;
-    }
-
-    const page = this.provider.getPage(this.activeKey);
-    if (page && page.entries.length === 0 && !page.isComplete) {
-      this.loading = true;
-      this.postState();
-      try {
-        await this.provider.loadMore(this.activeKey);
-        this.error = undefined;
-      } catch (e) {
-        this.error = errorText(e);
-      } finally {
-        this.loading = false;
+      if (this.request === request) {
+        this.request = undefined;
+        this.postState();
       }
     }
   }
 
-  private async onLogDataChanged(key: string | undefined) {
-    if (this.disposed) {
-      return;
+  private async ensureEntries() {
+    const page = this.activeKey && this.provider.getPage(this.activeKey);
+    if (
+      page &&
+      !page.entries.length &&
+      !page.isComplete &&
+      !page.failure &&
+      !this.failure
+    ) {
+      return this.load("loadMore");
     }
+    this.postState();
+  }
 
+  private async onLogDataChanged(key: string | undefined): Promise<void> {
+    if (this.disposed) return;
     if (key === undefined) {
-      await this.ensureActiveSource();
-    } else if (key === this.activeKey) {
-      // Entries grew (a page loaded) or were dropped (a refresh); paths for
-      // revisions that survived are still valid, so the cache is kept.
-      await this.ensureEntries();
+      this.pickActiveSource();
+      return this.ensureEntries();
     }
-
+    if (key === this.activeKey) {
+      this.failure = undefined;
+      // 批量查询中间页也要显示，但起止状态由发起请求的控制器发送。
+      if (
+        this.request &&
+        (!this.provider.getPage(key)?.loading ||
+          this.request.action !== "loadAll")
+      )
+        return;
+    }
     this.postState();
   }
 
@@ -299,6 +257,14 @@ export class LogTableController implements Disposable {
       data: new SvnPath(key)
     };
     const commitNode = transform([entry], LogTreeItemKind.Commit, repoNode)[0];
+
+    // Comparing two revisions acts on the pair, not on one row's tree node:
+    // the result is the range's patch, which `svn diff -r A:B` produces for
+    // every changed file at once.
+    if (command === "compareRevisions") {
+      await this.compareRevisions(key, args.from, args.revision);
+      return;
+    }
 
     const commandMap: Record<string, string> = {
       copyRevision: "svn.repolog.copyrevision",
@@ -339,9 +305,77 @@ export class LogTableController implements Disposable {
     }
   }
 
-  /** Paths for one entry, formatted for the table and cached per revision. */
+  /**
+   * Show the patch between two revisions of the active log source.
+   *
+   * The diff is written to a temporary document on the `tempsvnfs` scheme and
+   * opened like any other file, which keeps it copyable and searchable. An
+   * empty range (two revisions that changed the same content) is reported
+   * rather than opening an empty tab.
+   */
+  private async compareRevisions(
+    key: string,
+    from: string | undefined,
+    to: string
+  ): Promise<void> {
+    if (from === undefined || from === to) {
+      return;
+    }
+
+    const cached = this.provider.getCachedLog(key);
+    if (!cached) {
+      return;
+    }
+
+    // The temporary document lives one level deep, so the folder must exist.
+    // `stat` throws for a missing entry rather than answering undefined.
+    const folder = Uri.parse("tempsvnfs:/log-diff", true);
+    try {
+      tempSvnFs.stat(folder);
+    } catch {
+      tempSvnFs.createDirectory(folder);
+    }
+
+    // `svn diff -r` wants the older end first.
+    const older = Number(from) <= Number(to) ? from : to;
+    const newer = older === from ? to : from;
+
+    let patch: string;
+    try {
+      patch = await cached.repo.diffRange(older, newer, cached.svnTarget);
+    } catch (error) {
+      window.showErrorMessage(
+        l10n.t(
+          "Unable to compare r{0} with r{1}: {2}",
+          older,
+          newer,
+          error instanceof Error ? error.message : String(error)
+        )
+      );
+      return;
+    }
+
+    if (!patch.trim()) {
+      window.showInformationMessage(
+        l10n.t("r{0} and r{1} have no differences.", older, newer)
+      );
+      return;
+    }
+
+    const uri = Uri.parse(
+      `tempsvnfs:/log-diff/r${older}..r${newer}.diff`,
+      true
+    );
+    tempSvnFs.writeFile(uri, encodeForEditor(patch, uri), {
+      create: true,
+      overwrite: true
+    });
+
+    await window.showTextDocument(uri, { preview: true });
+  }
+
   private pathsOf(entry: ISvnLogEntry): ITablePath[] {
-    const cached = this.pathCache.get(entry.revision);
+    const cached = this.pathCache.get(entry);
     if (cached) {
       return cached;
     }
@@ -352,7 +386,7 @@ export class LogTableController implements Disposable {
         action: p.action ?? "M"
       })
     );
-    this.pathCache.set(entry.revision, paths);
+    this.pathCache.set(entry, paths);
     return paths;
   }
 
@@ -381,6 +415,8 @@ export class LogTableController implements Disposable {
       paths[entry.revision] = this.pathsOf(entry);
     }
 
+    const loading = !!this.request || !!page?.loading;
+    const failure = loading ? undefined : (page?.failure ?? this.failure);
     const state: ITableState = {
       sources,
       activeKey: this.activeKey,
@@ -391,8 +427,9 @@ export class LogTableController implements Disposable {
           ? this.provider.getBaseRevision(this.activeKey)
           : undefined,
       isComplete: page?.isComplete ?? true,
-      loading: this.loading,
-      error: this.error
+      loading,
+      error: failure?.message,
+      retryAction: failure?.action
     };
 
     this.lastState = state;
@@ -430,5 +467,5 @@ function errorText(error: unknown): string {
 
 /** The title shared by the dockable view and the editor tab. */
 export function logTableTitle(): string {
-  return l10n.t("SVN Log (table)");
+  return l10n.t("SVN Log");
 }

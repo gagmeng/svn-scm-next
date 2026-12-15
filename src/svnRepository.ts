@@ -22,12 +22,13 @@ import * as encodeUtil from "./encoding";
 import { exists, writeFile, stat, readdir } from "./fs";
 import { getBranchName } from "./helpers/branch";
 import { configuration } from "./helpers/configuration";
-import { runHook } from "./helpers/hooks";
+import { runHook, runPostHook } from "./helpers/hooks";
 import { getTextConflictInputs, parseInfoXml } from "./parser/infoParser";
 import { parseSvnList } from "./parser/listParser";
 import { parseSvnLog } from "./parser/logParser";
 import { parseStatusXml } from "./parser/statusParser";
 import { Svn, BufferResult } from "./svn";
+import SvnError from "./svnError";
 import {
   fixPathSeparator,
   fixPegRevision,
@@ -603,7 +604,11 @@ export class Repository {
     return result.stdout;
   }
 
-  public async commitFiles(message: string, files: string[]) {
+  public async commitFiles(
+    message: string,
+    files: string[],
+    signal?: AbortSignal
+  ) {
     // A failing preCommit hook must abort the commit: the hook is the user's
     // gate (lint, tests, policy checks), and committing anyway would defeat
     // its purpose. HookError propagates up to the command handler.
@@ -643,7 +648,10 @@ export class Repository {
     args.push("--depth", "empty");
 
     try {
-      const result = await this.exec(args);
+      // Cancelling is safe even mid-commit: the server applies a commit as
+      // one transaction, so a killed client means no commit at all rather
+      // than a half-committed one.
+      const result = await this.exec(args, { signal });
 
       // A successful commit moves every committed path to a new revision, so
       // the cached `svn info` is stale from here on. Without this the next
@@ -661,8 +669,7 @@ export class Repository {
           sendedFiles === 1 ? "file" : "files"
         } commited`;
 
-        await runHook(
-          "post",
+        await runPostHook(
           "commit",
           files,
           this.workspaceRoot,
@@ -671,13 +678,7 @@ export class Repository {
         return `${filesMessage}: revision ${matches[1]}.`;
       }
 
-      await runHook(
-        "post",
-        "commit",
-        files,
-        this.workspaceRoot,
-        this.svn.svnPath
-      );
+      await runPostHook("commit", files, this.workspaceRoot, this.svn.svnPath);
       return result.stdout;
     } finally {
       // Always clean up the temp file, even when svn commit fails: a leftover
@@ -726,7 +727,7 @@ export class Repository {
       const relativeFiles = files.map(file => this.removeAbsolutePath(file));
       result = await this.exec(["add", ...relativeFiles]);
     }
-    await runHook("post", "add", files, this.workspaceRoot, this.svn.svnPath);
+    await runPostHook("add", files, this.workspaceRoot, this.svn.svnPath);
     return result;
   }
 
@@ -879,7 +880,8 @@ export class Repository {
   public async merge(
     ref: string,
     reintegrate: boolean = false,
-    accept_action: string = "postpone"
+    accept_action: string = "postpone",
+    signal?: AbortSignal
   ) {
     const repoUrl = await this.getRepoUrl();
     const branchUrl = repoUrl + "/" + ref;
@@ -888,7 +890,9 @@ export class Repository {
     args = args.concat(reintegrate ? ["--reintegrate"] : []);
     args = args.concat([branchUrl]);
 
-    await this.exec(args);
+    // A cancelled merge leaves the working copy partially merged; that state
+    // is ordinary and recoverable with `svn revert`, so cancelling is allowed.
+    await this.exec(args, { signal });
 
     this.resetInfoCache();
     return true;
@@ -947,8 +951,7 @@ export class Repository {
 
     this.resetInfoCache();
 
-    await runHook(
-      "post",
+    await runPostHook(
       "update",
       [path ?? this.workspaceRoot],
       this.workspaceRoot,
@@ -967,17 +970,14 @@ export class Repository {
       depth,
       ...relativeFiles
     ]);
-    await runHook(
-      "post",
-      "revert",
-      files,
-      this.workspaceRoot,
-      this.svn.svnPath
-    );
+    await runPostHook("revert", files, this.workspaceRoot, this.svn.svnPath);
     return result.stdout;
   }
 
-  public async update(ignoreExternals: boolean = true): Promise<string> {
+  public async update(
+    ignoreExternals: boolean = true,
+    signal?: AbortSignal
+  ): Promise<string> {
     await runHook(
       "pre",
       "update",
@@ -991,12 +991,11 @@ export class Repository {
       args.push("--ignore-externals");
     }
 
-    const result = await this.exec(args);
+    const result = await this.exec(args, { signal });
 
     this.resetInfoCache();
 
-    await runHook(
-      "post",
+    await runPostHook(
       "update",
       [this.workspaceRoot],
       this.workspaceRoot,
@@ -1036,8 +1035,71 @@ export class Repository {
   public async patchBuffer(files: string[]) {
     files = files.map(file => this.removeAbsolutePath(file));
     const result = await this.execBuffer(["diff", "--internal-diff", ...files]);
+    // `execBuffer` does not reject on a non-zero exit, so a failed `svn diff`
+    // would otherwise look exactly like "no differences" (empty stdout).
+    if (result.exitCode !== 0) {
+      throw new SvnError({
+        message: "Failed to execute svn diff",
+        stderr: result.stderr,
+        stderrFormated: result.stderr.replace(/^svn: E\d+: +/gm, ""),
+        exitCode: result.exitCode,
+        svnCommand: "diff"
+      });
+    }
     const message = result.stdout;
     return message;
+  }
+
+  /**
+   * Read a versioned property (`svn propget`). `--strict` keeps svn from
+   * adding a trailing newline of its own, so the value round-trips exactly.
+   */
+  public async propget(propName: string, target: string): Promise<string> {
+    const result = await this.exec([
+      "propget",
+      "--strict",
+      propName,
+      this.removeAbsolutePath(target)
+    ]);
+    return result.stdout;
+  }
+
+  /**
+   * Write a versioned property (`svn propset`). The value travels as one argv
+   * entry — no shell involved — so embedded newlines and glob characters in
+   * ignore patterns are safe.
+   */
+  public async propset(
+    propName: string,
+    value: string,
+    target: string
+  ): Promise<void> {
+    await this.exec([
+      "propset",
+      propName,
+      value,
+      this.removeAbsolutePath(target)
+    ]);
+  }
+
+  /** Remove a versioned property entirely (`svn propdel`). */
+  public async propdel(propName: string, target: string): Promise<void> {
+    await this.exec(["propdel", propName, this.removeAbsolutePath(target)]);
+  }
+
+  /**
+   * Apply a unified-diff patch file to the working copy: `svn patch`.
+   *
+   * The patch file path is passed absolute and is deliberately *not* made
+   * relative to the working copy — patch files commonly live outside it
+   * (downloads, a shared exchange folder).
+   */
+  public async applyPatch(patchFile: string, signal?: AbortSignal) {
+    const result = await this.exec(["patch", patchFile, this.workspaceRoot], {
+      signal
+    });
+    this.resetInfoCache();
+    return result.stdout;
   }
 
   public async patchChangelist(changelistName: string) {
@@ -1064,13 +1126,7 @@ export class Repository {
 
     const result = await this.exec(args);
 
-    await runHook(
-      "post",
-      "remove",
-      files,
-      this.workspaceRoot,
-      this.svn.svnPath
-    );
+    await runPostHook("remove", files, this.workspaceRoot, this.svn.svnPath);
     return result.stdout;
   }
 
@@ -1152,12 +1208,37 @@ export class Repository {
     return result.stdout;
   }
 
+  /**
+   * `svn log` with combined criteria: several `--search` patterns (ANDed by
+   * svn itself) plus an optional revision/date range. Streamed like
+   * `plainLogByTextStreaming` so the result document fills progressively.
+   */
+  public async plainLogAdvancedStreaming(
+    searches: string[],
+    range: string | undefined,
+    onStdout: (chunk: Buffer) => void,
+    signal?: AbortSignal
+  ) {
+    const args = ["log"];
+    if (range) {
+      args.push("-r", range);
+    }
+    for (const search of searches) {
+      args.push("--search", search);
+    }
+
+    const result = await this.exec(args, { onStdout, signal });
+
+    return result.stdout;
+  }
+
   public async log(
     rfrom: string,
     rto: string,
     limit: number,
     target?: string | Uri,
-    search?: string
+    search?: string,
+    signal?: AbortSignal
   ): Promise<ISvnLogEntry[]> {
     const args = [
       "log",
@@ -1180,7 +1261,7 @@ export class Repository {
         fixPegRevision(target instanceof Uri ? target.toString(true) : target)
       );
     }
-    const result = await this.exec(args);
+    const result = await this.exec(args, { signal });
 
     return parseSvnLog(result.stdout);
   }
@@ -1239,6 +1320,31 @@ export class Repository {
     const result = await this.exec(["log", "--xml", "-v", "--search", user]);
 
     return parseSvnLog(result.stdout);
+  }
+
+  /**
+   * The patch between two revisions, as `svn diff` prints it.
+   *
+   * The log window's "compare selected revisions" shows this. The target
+   * scopes the diff to one log source; without it `svn` diffs the working
+   * copy root, which may not be the branch the log came from.
+   */
+  public async diffRange(
+    from: string,
+    to: string,
+    target?: string | Uri
+  ): Promise<string> {
+    const args = ["diff", "-r", `${from}:${to}`, "--internal-diff"];
+
+    if (target !== undefined) {
+      args.push(target instanceof Uri ? target.toString(true) : target);
+    }
+
+    const result = await this.exec(args);
+
+    // `svn diff` exits 0 with no output when the range changed nothing; an
+    // empty result is an answer, not a failure, and the caller says so.
+    return result.stdout;
   }
 
   public async countNewCommit(revision: string = "BASE:HEAD") {
@@ -1359,9 +1465,30 @@ export class Repository {
     return result.stdout;
   }
 
-  public async lock(files: string[], message: string = "Locking for changes") {
+  public async lock(
+    files: string[],
+    message: string = "Locking for changes",
+    force: boolean = false
+  ) {
     files = files.map(file => this.removeAbsolutePath(file));
-    const args = ["lock", "-m", message, ...files];
+    const args = ["lock"];
+    // --force steals a lock held by someone else (or by this working copy at
+    // another path).
+    if (force) {
+      args.push("--force");
+    }
+    args.push("-m", message, ...files);
+    return this.exec(args);
+  }
+
+  public async unlock(files: string[], force: boolean = false) {
+    files = files.map(file => this.removeAbsolutePath(file));
+    const args = ["unlock"];
+    // --force breaks a lock held by someone else.
+    if (force) {
+      args.push("--force");
+    }
+    args.push(...files);
     return this.exec(args);
   }
 

@@ -1,4 +1,4 @@
-import { commands, Uri, window } from "vscode";
+import { commands, Uri, window, l10n } from "vscode";
 import { inputSwitchChangelist } from "../changelistItems";
 import { SourceControlManager } from "../source_control_manager";
 import { Resource } from "../resource";
@@ -38,7 +38,9 @@ export class ChangeList extends Command {
 
     if (repositories.length === 0) {
       window.showErrorMessage(
-        "Files are not under version control and cannot be added to a change list"
+        l10n.t(
+          "Files are not under version control and cannot be added to a change list"
+        )
       );
       return;
     }
@@ -47,14 +49,16 @@ export class ChangeList extends Command {
 
     if (uniqueRepositories.length !== 1) {
       window.showErrorMessage(
-        "Unable to add files from different repositories to change list"
+        l10n.t("Unable to add files from different repositories to change list")
       );
       return;
     }
 
     if (repositories.length !== uris.length) {
       window.showErrorMessage(
-        "Some Files are not under version control and cannot be added to a change list"
+        l10n.t(
+          "Some Files are not under version control and cannot be added to a change list"
+        )
       );
       return;
     }
@@ -101,7 +105,11 @@ export class ChangeList extends Command {
       try {
         await repository.addChangelist(paths, changelistName);
         window.showInformationMessage(
-          `Added files "${paths.join(",")}" to changelist "${changelistName}"`
+          l10n.t(
+            'Added files "{0}" to changelist "{1}"',
+            paths.join(","),
+            changelistName
+          )
         );
       } catch (error) {
         await handleSvnError(error, "addChangelist");

@@ -1,4 +1,5 @@
-import { QuickPickItem, window } from "vscode";
+import { l10n, window } from "vscode";
+import { getCommitDescription, getCommitLabel } from "../historyView/common";
 import { Repository } from "../repository";
 import { Command } from "./command";
 import { configuration } from "../helpers/configuration";
@@ -24,22 +25,21 @@ export class PickCommitMessage extends Command {
       return;
     }
 
-    const picks: QuickPickItem[] = logs.map(l => {
-      return {
-        label: l.msg,
-        description: `r${l.revision} | ${l.author} | ${new Date(
-          l.date
-        ).toLocaleString()}`
-      };
+    const picks = logs.map(entry => ({
+      label: getCommitLabel(entry),
+      description: getCommitDescription(entry),
+      message: entry.msg
+    }));
+    const selected = await window.showQuickPick(picks, {
+      placeHolder: l10n.t("Filter by revision, author or message"),
+      matchOnDescription: true
     });
-
-    const selected = await window.showQuickPick(picks);
 
     if (selected === undefined) {
       return;
     }
 
-    const msg = selected.label;
+    const msg = selected.message;
 
     repository.inputBox.value = msg;
 

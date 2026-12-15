@@ -4,10 +4,6 @@ import {
   Disposable,
   Event,
   EventEmitter,
-  ThemeIcon,
-  TreeDataProvider,
-  TreeItem,
-  TreeItemCollapsibleState,
   Uri,
   l10n,
   window,
@@ -22,78 +18,47 @@ import { exists } from "../fs";
 import { SourceControlManager } from "../source_control_manager";
 import { IRemoteRepository } from "../remoteRepository";
 import { Repository } from "../repository";
-import { dispose, unwrap } from "../util";
+import { dispose, toDisposable, unwrap } from "../util";
+import { LogPageStorage } from "./logPageStorage";
+import { mergeFreshPage, storedPageMatches } from "./logCacheStore";
 import {
   checkIfFile,
   classifyReverseMergeError,
   copyCommitToClipboard,
   downloadFile,
   fetchMore,
-  getCommitIcon,
-  getCommitLabel,
-  getCommitToolTip,
-  getIconObject,
-  getLimit,
   ICachedLog,
   ILogPage,
   ILogSourceInfo,
   ILogTreeItem,
-  insertBaseMarker,
+  LogAction,
   LogTreeItemKind,
   openEntryDiff,
   openFileRemote,
   revertFileToRevision,
-  SvnPath,
-  transform,
-  getCommitDescription
+  SvnPath
 } from "./common";
+import SvnError from "../svnError";
 import { handleSvnError } from "../svnErrorHandler";
 import { resolveWorkingCopyPath } from "./logPaths";
 import { LogTablePanel } from "./logTablePanel";
 
-function getActionIcon(action: string) {
-  let name: string | undefined;
-  switch (action) {
-    case "A":
-      name = "status-added";
-      break;
-    case "D":
-      name = "status-deleted";
-      break;
-    case "M":
-      name = "status-modified";
-      break;
-    case "R":
-      name = "status-renamed";
-      break;
-  }
-  if (name === undefined) {
-    return undefined;
-  }
-  return getIconObject(name);
-}
-
 /**
- * Repository log tree: repository → commit → changed paths.
+ * Repository log data and the commands that act on it.
  *
- * The view used to be part of the activity bar container that was dropped in
- * the history refactor; it is contributed again under the SCM view container.
+ * This used to *be* a tree view (repository → commit → changed paths) with the
+ * table as a second renderer of the same cache. The tree is gone: it and the
+ * table showed the same revisions, the table adds sorting, filtering and a
+ * pager, and the only thing the tree could do that the table could not —
+ * managing log sources — now lives in the table's toolbar. What remains here
+ * is the shared core: the cache, loading, and the row commands the table
+ * dispatches (dressed up as tree nodes, which is how those commands were
+ * written and why `ILogTreeItem` is still the argument shape).
  */
-export class RepoLogProvider
-  implements TreeDataProvider<ILogTreeItem>, Disposable
-{
-  private _onDidChangeTreeData: EventEmitter<ILogTreeItem | undefined> =
-    new EventEmitter<ILogTreeItem | undefined>();
-  public readonly onDidChangeTreeData: Event<ILogTreeItem | undefined> =
-    this._onDidChangeTreeData.event;
+export class RepoLogProvider implements Disposable {
   // TODO on-disk cache?
   private readonly logCache: Map<string, ICachedLog> = new Map();
   private _dispose: Disposable[] = [];
-  /**
-   * Repository roots whose first page is being fetched, so a burst of file
-   * changes does not queue the same `svn log` several times.
-   */
-  private readonly loading: Set<string> = new Set();
 
   /**
    * Fires whenever the log data behind a source changes (paging, refresh, a
@@ -116,14 +81,27 @@ export class RepoLogProvider
     return this.getCached(item.parent);
   }
 
-  constructor(private sourceControlManager: SourceControlManager) {
+  private readonly storage: LogPageStorage;
+
+  /**
+   * @param storageDir Where fetched log pages are remembered between sessions
+   * (`globalStorageUri.fsPath`). Undefined disables the cache, which is what
+   * the tests and an extension host without a storage URI get.
+   */
+  constructor(
+    private sourceControlManager: SourceControlManager,
+    storageDir?: string
+  ) {
     // Register everything *before* touching repository state: a failure while
     // scanning repositories (an uninitialised `svn info`, an unreachable
     // repository) must not leave the commands unregistered. Constructing this
     // provider used to call `refresh()` first, so one thrown error silently
     // took out every `svn.repolog.*` command while leaving the view empty.
+    this.storage = new LogPageStorage(storageDir);
     this._dispose.push(
-      window.registerTreeDataProvider("repolog", this),
+      toDisposable(() => {
+        void this.storage.flush();
+      }),
       commands.registerCommand(
         "svn.repolog.copymsg",
         async (item: ILogTreeItem) => copyCommitToClipboard("msg", item)
@@ -137,7 +115,13 @@ export class RepoLogProvider
         this.addRepolikeGui,
         this
       ),
-      commands.registerCommand("svn.repolog.remove", this.removeRepo, this),
+      // 命令面板入口：无参调用时移除日志视图当前选中的源。工具栏的“−”
+      // 按钮走的是表格消息，不走这条命令。
+      commands.registerCommand(
+        "svn.repolog.remove",
+        this.removeActiveSourceCmd,
+        this
+      ),
       commands.registerCommand(
         "svn.repolog.openFileRemote",
         this.openFileRemoteCmd,
@@ -176,8 +160,7 @@ export class RepoLogProvider
         this.compareWithCmd,
         this
       ),
-      // Two entry points, one per home. The tree's title button opens the
-      // docked view; the docked view's title button opens the editor tab.
+      // The docked view's title button opens the editor tab.
       //
       // `openTableInEditor` has no menu entry of its own — it is the tab host
       // *implementation*, reached through `viewInEditor` on the docked view.
@@ -187,16 +170,6 @@ export class RepoLogProvider
       commands.registerCommand("svn.repolog.openTableInEditor", () => {
         LogTablePanel.show(this);
       }),
-      commands.registerCommand("svn.repolog.openTable", () =>
-        // The tree's title button opens the docked view: that is the one that
-        // stays put while the user clicks around the sidebar.
-        //
-        // `<viewId>.focus` is generated by the workbench from the contributed
-        // view id — it is `repologTable.focus`, *not* `svn.repologTable.focus`.
-        // The `svn.` prefix is our convention for our own commands; adding it
-        // here produces "command not found" only at click time.
-        commands.executeCommand("repologTable.focus")
-      ),
       // Test hook, in the same spirit as `svn.forceCommitMessageTest`: the
       // webview renders in another process, so the only observable proof that
       // the table received a state is the panel's own record of it. Not
@@ -218,6 +191,9 @@ export class RepoLogProvider
       // on file changes, which a fresh checkout has none of yet. Without
       // these two the log view stays empty until something in the working
       // copy changes, which reads as "the SVN Log view does not work".
+      //
+      // The table view is the only log view now, so these keep it working
+      // after a repository is opened.
       this.sourceControlManager.onDidOpenRepository(() =>
         this.safeSyncRepositories()
       ),
@@ -283,7 +259,9 @@ export class RepoLogProvider
     return {
       key,
       entries: cached.entries,
-      isComplete: cached.isComplete
+      isComplete: cached.isComplete,
+      loading: cached.loading,
+      failure: cached.failure
     };
   }
 
@@ -291,113 +269,220 @@ export class RepoLogProvider
     return this.logCache.get(key)?.persisted.baseRevision;
   }
 
-  /** Load the next page for a source (the table's "load more" button). */
-  public async loadMore(key: string): Promise<void> {
-    const cached = this.logCache.get(key);
-    if (!cached || cached.isComplete || this.loading.has(key)) {
-      return;
-    }
-
-    this.loading.add(key);
-    try {
-      await fetchMore(cached);
-    } finally {
-      this.loading.delete(key);
-    }
-
-    this._onDidChangeTreeData.fire(undefined);
-    this._onDidChangeLogData.fire(key);
+  /**
+   * The cached source behind a key: its repository and target URI.
+   *
+   * Read-only access for actions that need to talk to SVN directly (the log
+   * table's "compare two revisions"), without the provider exposing whether
+   * the source is a working copy or a bare URL.
+   */
+  public getCachedLog(key: string): ICachedLog | undefined {
+    return this.logCache.get(key);
   }
 
-  /**
-   * Load every remaining page of a source, for the table's "Load all".
-   *
-   * One request per batch rather than per `svn.log.length`, so the walk is
-   * practical on a long history. It is bounded: `maxPages` batches is tens of
-   * thousands of revisions, and a source that reaches the cap simply stays
-   * unfinished, so the button is still there to continue. Each batch is
-   * published as it lands, so rows appear while the rest is still coming.
-   * Returns the number of entries added, which the caller reports.
-   */
-  public async loadAll(
+  public async loadMore(key: string): Promise<void> {
+    await this.query(key, "loadMore");
+  }
+
+  public loadAll(key: string, batchSize = 500, maxPages = 40): Promise<number> {
+    return this.query(key, "loadAll", batchSize, maxPages);
+  }
+
+  public async reload(key: string): Promise<void> {
+    await this.query(key, "refreshSource");
+  }
+
+  // 树、侧栏和编辑器共享每个日志源的请求状态。失败后只允许显式重试。
+  /** One in-flight "load all" walk per source, so it can be cancelled. */
+  private loadAllControllers = new Map<string, AbortController>();
+
+  /** Abort a running "load all" walk; the pages already loaded stay. */
+  public cancelLoadAll(key: string): void {
+    this.loadAllControllers.get(key)?.abort();
+  }
+
+  private async query(
     key: string,
-    batchSize = 500,
-    maxPages = 40
+    action: LogAction,
+    batchSize?: number,
+    maxPages = 1
   ): Promise<number> {
     const cached = this.logCache.get(key);
-    if (!cached || cached.isComplete || this.loading.has(key)) {
+    const refresh = action === "refreshSource";
+    if (!cached || cached.loading || (!refresh && cached.isComplete)) {
       return 0;
     }
+    // 刷新先单独查询首页。在结果返回前，另一个视图仍能读取旧页。
+    // 首页回来后与上次会话存下的页合并：新的在顶，旧的接在下面，重叠部分
+    // 只保留一份，于是刷新一次就能看到上次加载过的整段历史。
+    const target = refresh
+      ? { ...cached, entries: [], isComplete: false }
+      : cached;
+    const stored = refresh ? this.storedEntries(key) : undefined;
+    const before = target.entries.length;
+    cached.loading = true;
+    cached.failure = undefined;
+    this._onDidChangeLogData.fire(key);
 
-    const before = cached.entries.length;
-    this.loading.add(key);
+    const isLoadAll = action === "loadAll";
+    let controller: AbortController | undefined;
+    if (isLoadAll) {
+      controller = new AbortController();
+      this.loadAllControllers.set(key, controller);
+    }
+
     try {
-      // A batch that comes back full may have more behind it; one that comes
-      // back short (or reports completion) ends the walk.
-      for (let page = 0; page < maxPages && !cached.isComplete; page++) {
-        await fetchMore(cached, batchSize);
+      for (let page = 0; page < maxPages && !target.isComplete; page++) {
+        if (controller?.signal.aborted) {
+          break;
+        }
+        await fetchMore(target, batchSize, controller?.signal);
+        if (this.logCache.get(key) !== cached) break;
+        if (refresh) {
+          cached.entries = mergeFreshPage(stored ?? [], target.entries);
+          // 合并后的页可能已经覆盖到 revision 1；那一页本身是否“完整”
+          // 以磁盘记录为准，否则界面上会一直显示“还有更早的版本”。
+          cached.isComplete = target.isComplete || this.storedComplete(key);
+        }
+        if (page + 1 < maxPages && !target.isComplete)
+          this._onDidChangeLogData.fire(key);
+      }
+      this.remember(key);
+      return target.entries.length - before;
+    } catch (error) {
+      // A cancelled walk is not a failure: keep the pages already loaded and
+      // leave `isComplete` false so the walk can be resumed later.
+      if (controller?.signal.aborted) {
+        this.remember(key);
+        return target.entries.length - before;
+      }
+      const detail =
+        error instanceof SvnError
+          ? error.stderrFormated || error.message
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      cached.failure = {
+        action,
+        message: l10n.t("Unable to load log: {0}", detail)
+      };
+      throw error;
+    } finally {
+      if (isLoadAll) {
+        this.loadAllControllers.delete(key);
+      }
+      cached.loading = false;
+      if (this.logCache.get(key) === cached) {
         this._onDidChangeLogData.fire(key);
       }
-    } finally {
-      this.loading.delete(key);
     }
-
-    this._onDidChangeTreeData.fire(undefined);
-    this._onDidChangeLogData.fire(key);
-    return cached.entries.length - before;
   }
 
-  /** Drop a source's loaded pages and load its first page again. */
-  public async reload(key: string): Promise<void> {
+  /**
+   * Entries remembered from a previous session, when they still describe this
+   * source. `undefined` means "nothing usable", which the query treats as an
+   * ordinary cold start.
+   */
+  private storedEntries(key: string): ISvnLogEntry[] | undefined {
     const cached = this.logCache.get(key);
-    if (!cached || this.loading.has(key)) {
+    if (!cached) {
+      return undefined;
+    }
+    const stored = this.storage.get(key);
+    return storedPageMatches(stored, cached.persisted.commitFrom)
+      ? stored!.entries
+      : undefined;
+  }
+
+  private storedComplete(key: string): boolean {
+    const cached = this.logCache.get(key);
+    const stored = cached ? this.storage.get(key) : undefined;
+    return Boolean(
+      stored &&
+      storedPageMatches(stored, cached!.persisted.commitFrom) &&
+      stored.isComplete
+    );
+  }
+
+  /** Remember what a source has loaded, for the next window. */
+  private remember(key: string): void {
+    const cached = this.logCache.get(key);
+    if (!cached) {
       return;
     }
-
-    cached.entries = [];
-    cached.isComplete = false;
-
-    this.loading.add(key);
-    try {
-      await fetchMore(cached);
-    } finally {
-      this.loading.delete(key);
-    }
-
-    this._onDidChangeTreeData.fire(undefined);
-    this._onDidChangeLogData.fire(key);
+    this.storage.put(
+      key,
+      cached.persisted.commitFrom,
+      cached.entries,
+      cached.isComplete
+    );
   }
 
-  /** Remove a source, as the tree's "Remove log source" does. */
+  /**
+   * The source a table host last selected.
+   *
+   * The palette's "Remove log source" is a single global command, but "which
+   * source" belongs to a view: the docked view and the editor tab each pick
+   * their own. Recording the most recent pick here — every `select` reports
+   * it — gives the command one source to act on without asking the user to
+   * point at a row that may be in a webview it cannot see.
+   */
+  private activeKey: string | undefined;
+
+  /** Reported by a table host whenever it changes the selected source. */
+  public noteActiveSource(key: string | undefined): void {
+    this.activeKey = key;
+  }
+
+  /** Remove a source: the toolbar's "−" and the palette command both land here. */
   public removeSource(key: string): void {
     this.logCache.delete(key);
-    this._onDidChangeTreeData.fire(undefined);
+    this.storage.remove(key);
+    if (this.activeKey === key) {
+      this.activeKey = undefined;
+    }
     this._onDidChangeLogData.fire(undefined);
   }
 
   /**
-   * Add a log source by URL or local path, and load its first page.
+   * `svn.repolog.remove` from the palette (no argument): remove the source the
+   * log view is showing.
    *
-   * `addRepolike` deliberately defers the first fetch to the tree expanding
-   * the node; the table has no nodes to expand, so it asks for the page here.
+   * Only user-added sources can go — an automatic source is derived from an
+   * open working copy and the next repository event would put it back.
    */
-  public async addSourceByUrl(repoLike: string, from = "HEAD"): Promise<void> {
-    const before = new Set(this.logCache.keys());
-    await this.addRepolike(repoLike, from);
+  private removeActiveSourceCmd() {
+    const key = this.activeKey;
 
-    const added = Array.from(this.logCache.keys()).find(k => !before.has(k));
-    if (added === undefined) {
-      // `addRepolike` reports duplicates and bad input itself.
+    if (key === undefined) {
+      window.showWarningMessage(
+        l10n.t("No log source is selected. Open the log view and pick one.")
+      );
       return;
     }
 
-    this._onDidChangeLogData.fire(added);
+    const cached = this.logCache.get(key);
+    if (!cached) {
+      window.showWarningMessage(
+        l10n.t("The selected log source no longer exists.")
+      );
+      return;
+    }
+
+    if (!cached.persisted.userAdded) {
+      window.showWarningMessage(
+        l10n.t(
+          "This source belongs to an open working copy and cannot be removed."
+        )
+      );
+      return;
+    }
+
+    this.removeSource(key);
   }
 
-  public removeRepo(element: ILogTreeItem) {
-    this.logCache.delete((element.data as SvnPath).toString());
-    this._onDidChangeLogData.fire(undefined);
-    this.refresh();
+  public async addSourceByUrl(repoLike: string, from = "HEAD"): Promise<void> {
+    await this.addRepolike(repoLike, from);
   }
 
   /**
@@ -447,7 +532,31 @@ export class RepoLogProvider
       });
     }
 
-    this._onDidChangeTreeData.fire(undefined);
+    this._onDidChangeLogData.fire(undefined);
+  }
+
+  /**
+   * Fill every source that has nothing loaded yet from the on-disk pages.
+   *
+   * Called after the first `syncRepositories()`: a large repository then shows
+   * its previous history immediately, and only a source the store has never
+   * seen pays for a first `svn log`. Read failures fall back to a cold start.
+   */
+  public async restoreStoredPages(): Promise<void> {
+    await this.storage.load();
+
+    for (const [key, cached] of this.logCache) {
+      if (cached.entries.length > 0) {
+        continue;
+      }
+      const stored = this.storage.get(key);
+      if (!storedPageMatches(stored, cached.persisted.commitFrom)) {
+        continue;
+      }
+      cached.entries = [...stored!.entries];
+      cached.isComplete = stored!.isComplete;
+    }
+
     this._onDidChangeLogData.fire(undefined);
   }
 
@@ -457,9 +566,8 @@ export class RepoLogProvider
    */
   public addRepolikeGui() {
     const box = window.createInputBox();
-    box.prompt = "Enter SVN URL or local path";
-    box.placeholder =
-      "https://svn.example.com/repo/trunk, ^/branches/b1, or a local path";
+    box.prompt = l10n.t("SVN URL or local path");
+    box.placeholder = "https://svn.example.com/repo/trunk · ^/branches/b1";
     box.onDidAccept(async () => {
       let repoLike = box.value.trim();
       if (
@@ -478,7 +586,7 @@ export class RepoLogProvider
       }
       box.dispose();
       const box2 = window.createInputBox();
-      box2.prompt = "Enter starting revision (optional)";
+      box2.prompt = l10n.t("Starting revision (optional)");
       box2.placeholder = "HEAD";
       box2.onDidAccept(async () => {
         const rev = box2.value.trim();
@@ -508,12 +616,12 @@ export class RepoLogProvider
     // raw input is only a cheap first guess; the authoritative duplicate check
     // happens below once the target URL is known.
     if (this.logCache.has(repoLike)) {
-      window.showWarningMessage("This path is already added");
+      window.showWarningMessage(l10n.t("This log source already exists."));
       return;
     }
 
     if (rev !== "HEAD" && isNaN(parseInt(rev, 10))) {
-      window.showWarningMessage("Failed to add repo: erroneous revision");
+      window.showWarningMessage(l10n.t("Enter a revision number or HEAD."));
       return;
     }
 
@@ -576,19 +684,22 @@ export class RepoLogProvider
       }
     } catch (e) {
       window.showWarningMessage(
-        "Failed to add repo: " + (e instanceof Error ? e.message : String(e))
+        l10n.t(
+          "Unable to add log source: {0}",
+          e instanceof Error ? e.message : String(e)
+        )
       );
       return;
     }
 
     const repoName = item.svnTarget.toString(true);
     if (this.logCache.has(repoName)) {
-      window.showWarningMessage("Repository with this name already exists");
+      window.showWarningMessage(l10n.t("This log source already exists."));
       return;
     }
 
     this.logCache.set(repoName, item);
-    this._onDidChangeTreeData.fire(undefined);
+    this._onDidChangeLogData.fire(undefined);
     // First page is fetched lazily, when the node is expanded.
   }
 
@@ -902,22 +1013,32 @@ export class RepoLogProvider
   public async refresh(element?: ILogTreeItem, fetchMoreClick?: boolean) {
     if (element === undefined) {
       this.syncRepositories();
+      for (const [key, source] of this.logCache) {
+        if (source.entries.length || source.failure || source.isComplete) {
+          await this.reload(key).catch(() => {
+            /* 已在对应节点显示重试入口 */
+          });
+        }
+      }
       return;
     }
 
-    if (element.kind === LogTreeItemKind.Repo) {
-      const cached = this.getCached(element);
-      if (fetchMoreClick) {
-        await fetchMore(cached);
+    if (element.kind !== LogTreeItemKind.Repo) return;
+    const key = (element.data as SvnPath).toString();
+    try {
+      if (
+        fetchMoreClick &&
+        this.logCache.get(key)?.failure?.action === "loadAll"
+      ) {
+        await this.loadAll(key);
+      } else if (fetchMoreClick) {
+        await this.loadMore(key);
       } else {
-        cached.entries = [];
-        cached.isComplete = false;
+        await this.reload(key);
       }
-
-      this._onDidChangeLogData.fire((element.data as SvnPath).toString());
+    } catch {
+      // query 已通知所有视图，树节点直接显示失败原因与重试操作。
     }
-
-    this._onDidChangeTreeData.fire(element);
   }
 
   /**
@@ -986,7 +1107,11 @@ export class RepoLogProvider
       target = repos[0];
     } else {
       const picked = await window.showQuickPick(
-        repos.map(r => ({ label: r.workspaceRoot, repo: r })),
+        repos.map(r => ({
+          label: path.basename(r.workspaceRoot),
+          description: path.dirname(r.workspaceRoot),
+          repo: r
+        })),
         { placeHolder: l10n.t("Select a repository") }
       );
       if (!picked) {
@@ -996,119 +1121,6 @@ export class RepoLogProvider
     }
 
     await this.addRepolike(target.repositoryRoot.toString(true), "HEAD");
-  }
-
-  public async getTreeItem(element: ILogTreeItem): Promise<TreeItem> {
-    let ti: TreeItem;
-    if (element.kind === LogTreeItemKind.Repo) {
-      const svnTarget = element.data as SvnPath;
-      const cached = this.getCached(element);
-      ti = new TreeItem(
-        svnTarget.toString(),
-        TreeItemCollapsibleState.Collapsed
-      );
-      if (cached.persisted.userAdded) {
-        ti.label = "∘ " + ti.label;
-        ti.contextValue = "userrepo";
-      } else {
-        ti.contextValue = "repo";
-      }
-      if (cached.repo instanceof Repository) {
-        ti.iconPath = new ThemeIcon("folder-opened");
-      } else {
-        ti.iconPath = new ThemeIcon("repo");
-      }
-      const from = cached.persisted.commitFrom || "HEAD";
-      ti.tooltip = `${svnTarget} since ${from}`;
-    } else if (element.kind === LogTreeItemKind.Commit) {
-      const commit = element.data as ISvnLogEntry;
-      ti = new TreeItem(
-        getCommitLabel(commit),
-        TreeItemCollapsibleState.Collapsed
-      );
-      ti.description = getCommitDescription(commit);
-      ti.tooltip = getCommitToolTip(commit);
-      ti.iconPath = getCommitIcon(commit.author);
-      ti.contextValue = "commit";
-    } else if (element.kind === LogTreeItemKind.CommitDetail) {
-      // TODO optional tree-view instead of flat
-      const pathElem = element.data as ISvnLogEntryPath;
-      const basename = path.basename(pathElem._);
-      ti = new TreeItem(basename, TreeItemCollapsibleState.None);
-      ti.description = path.dirname(pathElem._);
-      const cached = this.getCached(element);
-      const nm = cached.repo.getPathNormalizer();
-      ti.tooltip = nm.parse(pathElem._).relativeFromBranch;
-      ti.iconPath = getActionIcon(pathElem.action);
-      ti.contextValue = "diffable";
-      ti.command = {
-        command: "svn.repolog.openDiff",
-        title: "Open diff",
-        arguments: [element]
-      };
-    } else if (element.kind === LogTreeItemKind.TItem) {
-      ti = element.data as TreeItem;
-    } else {
-      throw new Error("Unknown tree elem");
-    }
-
-    return ti;
-  }
-
-  public async getChildren(
-    element: ILogTreeItem | undefined
-  ): Promise<ILogTreeItem[]> {
-    if (element === undefined) {
-      return transform(
-        Array.from(this.logCache.entries())
-          .sort(([_lk, lv], [_rk, rv]): number => {
-            if (lv.persisted.userAdded !== rv.persisted.userAdded) {
-              return lv.persisted.userAdded ? 1 : -1;
-            }
-            return lv.order - rv.order;
-          })
-          .map(([k, _v]) => new SvnPath(k)),
-        LogTreeItemKind.Repo
-      );
-    } else if (element.kind === LogTreeItemKind.Repo) {
-      const limit = getLimit();
-      const cached = this.getCached(element);
-      const logentries = cached.entries;
-      if (logentries.length === 0) {
-        const key = (element.data as SvnPath).toString();
-        // Collapsing and re-expanding while the first page is still loading
-        // must not start a second `svn log`.
-        if (!this.loading.has(key)) {
-          this.loading.add(key);
-          try {
-            await fetchMore(cached);
-          } finally {
-            this.loading.delete(key);
-          }
-          // The first page just landed; a table view opened before the node
-          // was expanded has been showing an empty source until now.
-          this._onDidChangeLogData.fire(key);
-        }
-      }
-      const result = transform(logentries, LogTreeItemKind.Commit, element);
-      insertBaseMarker(cached, logentries, result);
-      if (!cached.isComplete) {
-        const ti = new TreeItem(`Load another ${limit} revisions`);
-        ti.tooltip = "Paging size may be adjusted using log.length setting";
-        ti.command = {
-          command: "svn.repolog.refresh",
-          arguments: [element, true],
-          title: "refresh element"
-        };
-        ti.iconPath = new ThemeIcon("unfold");
-        result.push({ kind: LogTreeItemKind.TItem, data: ti });
-      }
-      return result;
-    } else if (element.kind === LogTreeItemKind.Commit) {
-      const commit = element.data as ISvnLogEntry;
-      return transform(commit.paths, LogTreeItemKind.CommitDetail, element);
-    }
-    return [];
   }
 
   /**

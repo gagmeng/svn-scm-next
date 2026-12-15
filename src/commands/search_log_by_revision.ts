@@ -1,6 +1,6 @@
 import { posix as path } from "path";
 import { Command } from "./command";
-import { window, Uri, commands } from "vscode";
+import { window, Uri, commands, l10n } from "vscode";
 import { Repository } from "../repository";
 import { toSvnUri } from "../uri";
 import { SvnUriAction } from "../common/types";
@@ -18,7 +18,7 @@ export class SearchLogByRevision extends Command {
 
     const revision = parseInt(input, 10);
     if (!revision || !/^\+?(0|[1-9]\d*)$/.test(input)) {
-      window.showErrorMessage("Invalid revision");
+      window.showErrorMessage(l10n.t("Invalid revision"));
       return;
     }
 
@@ -35,7 +35,7 @@ export class SearchLogByRevision extends Command {
       await commands.executeCommand<void>("vscode.open", uri);
     } catch (error) {
       console.error(error);
-      window.showErrorMessage("Unable to log");
+      window.showErrorMessage(l10n.t("Unable to log"));
     }
   }
 }

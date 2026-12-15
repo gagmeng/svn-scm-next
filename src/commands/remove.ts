@@ -1,4 +1,4 @@
-import { SourceControlResourceState, window } from "vscode";
+import { SourceControlResourceState, window, l10n } from "vscode";
 import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
@@ -16,7 +16,7 @@ export class Remove extends Command {
 
     let keepLocal: boolean;
     const answer = await window.showWarningMessage(
-      "Would you like to keep a local copy of the files?",
+      l10n.t("Would you like to keep a local copy of the files?"),
       { modal: true },
       "Yes",
       "No"

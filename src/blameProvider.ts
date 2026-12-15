@@ -18,33 +18,11 @@ import { toSvnUri, fromSvnUri } from "./uri";
 import SvnError from "./svnError";
 
 /**
- * Color palette for blame line coloring.
- * Low saturation, pastel-like colors for readability.
- */
-const BLAME_COLORS = [
-  "rgba(66, 133, 244, 0.08)", // Blue
-  "rgba(52, 168, 83, 0.08)", // Green
-  "rgba(251, 188, 4, 0.08)", // Yellow
-  "rgba(234, 67, 53, 0.08)", // Red
-  "rgba(171, 71, 188, 0.08)", // Purple
-  "rgba(0, 172, 193, 0.08)", // Cyan
-  "rgba(255, 112, 67, 0.08)", // Orange
-  "rgba(126, 87, 194, 0.08)", // Deep Purple
-  "rgba(38, 166, 154, 0.08)", // Teal
-  "rgba(239, 108, 0, 0.08)", // Amber
-  "rgba(92, 107, 192, 0.08)", // Indigo
-  "rgba(255, 167, 38, 0.08)", // Orange Light
-  "rgba(129, 199, 132, 0.08)", // Green Light
-  "rgba(239, 154, 154, 0.08)", // Red Light
-  "rgba(144, 202, 249, 0.08)", // Blue Light
-  "rgba(206, 147, 216, 0.08)" // Purple Light
-];
-
-/**
- * Above this line count the per-revision color decorations are skipped.
- * Each revision group creates its own TextEditorDecorationType; on a 10k-line
- * file with hundreds of revisions that means hundreds of decoration types and
- * tens of thousands of DecorationOptions, which visibly stalls the editor.
+ * Consecutive revisions alternate between a shaded and an unshaded line
+ * background supplied by the theme, instead of assigning one of many
+ * hard-coded colors. The revision number stays visible as text either way,
+ * so the shading only has to group neighbouring lines, and it follows the
+ * user's colour theme (including high contrast) for free.
  */
 const BLAME_COLOR_LINE_LIMIT = 5000;
 
@@ -209,7 +187,7 @@ export class BlameProvider implements Disposable {
       } else {
         msg = err instanceof Error ? err.message : String(err);
       }
-      window.showErrorMessage(`SVN blame failed: ${msg}`);
+      window.showErrorMessage(l10n.t("SVN blame failed: {0}", msg));
     }
   }
 
@@ -307,29 +285,21 @@ export class BlameProvider implements Disposable {
 
       // First time: create decoration types
       // Calculate max widths for alignment
-      let maxRevLen = 0;
       let maxAuthorLen = 0;
       for (const info of blameData) {
-        const revText = info.revision ? `r${info.revision}` : "-";
-        if (revText.length > maxRevLen) {
-          maxRevLen = revText.length;
-        }
         if (info.author && info.author.length > maxAuthorLen) {
           maxAuthorLen = info.author.length;
         }
       }
 
-      // Use at least 4ch for revision column, or wider if needed
-      const revColWidth = Math.max(4, maxRevLen);
-
-      // --- Decoration 1: Revision column (fixed width) ---
+      // --- Decoration 1: Revision column ---
+      // Every line starts with `r123` in the line-number colour, so the column
+      // reads as an extension of the gutter rather than a second foreground.
       const revDecoType = window.createTextEditorDecorationType({
         before: {
-          width: `${revColWidth}ch`,
           contentText: "",
           color: new ThemeColor("editorLineNumber.foreground"),
-          backgroundColor: new ThemeColor("editorLineNumber.background"),
-          margin: "0 4px 0 0"
+          margin: "0 8px 0 0"
         }
       });
       session.decorationTypes.set("__rev__", revDecoType);
@@ -339,19 +309,22 @@ export class BlameProvider implements Disposable {
         hoverMessage: this.createHoverMessage(info.revision, info.author),
         renderOptions: {
           before: {
-            contentText: info.revision ? `r${info.revision}` : "-"
+            contentText: info.revision ? `r${info.revision}` : "–"
           }
         }
       }));
       editor.setDecorations(revDecoType, revDecorations);
 
       // --- Decoration 2: Author column (fixed width) ---
+      // Descriptions sit a step back from the revision so the eye follows
+      // revision → author → code. Long names are clipped; the full author is
+      // in the hover.
       const authorDecoType = window.createTextEditorDecorationType({
         before: {
-          width: `${maxAuthorLen + 1}ch`, // " author" (1ch gap from rev column)
+          width: `${Math.max(4, Math.min(20, maxAuthorLen))}ch`,
           contentText: "",
-          color: new ThemeColor("editorLineNumber.foreground"),
-          margin: "0 0 0 0"
+          color: new ThemeColor("descriptionForeground"),
+          margin: "0 8px 0 0"
         }
       });
       session.decorationTypes.set("__author__", authorDecoType);
@@ -361,20 +334,24 @@ export class BlameProvider implements Disposable {
           range: new Range(i, 0, i, 0),
           renderOptions: {
             before: {
-              contentText: info.author ? `${info.author}` : ""
+              contentText: info.author
+                ? info.author.length > 20
+                  ? `${info.author.slice(0, 19)}…`
+                  : info.author
+                : ""
             }
           }
         })
       );
       editor.setDecorations(authorDecoType, authorDecorations);
 
-      // --- Decoration 3: Separator column (fixed width) ---
+      // --- Decoration 3: Separator column ---
+      // A thin rule in the indent-guide colour marks where the code starts.
       const sepDecoType = window.createTextEditorDecorationType({
         before: {
-          width: "1ch", // "│"
           contentText: "",
-          color: new ThemeColor("editorLineNumber.foreground"),
-          margin: "0 4px 0 0"
+          color: new ThemeColor("editorIndentGuide.background1"),
+          margin: "0 8px 0 0"
         }
       });
       session.decorationTypes.set("__sep__", sepDecoType);
@@ -389,46 +366,27 @@ export class BlameProvider implements Disposable {
       }));
       editor.setDecorations(sepDecoType, sepDecorations);
 
-      // --- Decoration 4: Line color by revision group ---
-      // Skipped for very large files: each revision group allocates its own
-      // decoration type, which does not scale to thousands of lines.
+      // --- Decoration 4: Line shading per revision group ---
+      // Skipped for very large files: shading each group is cheap, but the
+      // thousands of DecorationOptions it implies do not scale.
       if (blameData.length <= BLAME_COLOR_LINE_LIMIT) {
-        const revisionColorMap = new Map<string, number>();
-        let colorIndex = 0;
-        for (const info of blameData) {
-          const key = info.revision ?? "unknown";
-          if (!revisionColorMap.has(key)) {
-            revisionColorMap.set(key, colorIndex % BLAME_COLORS.length);
-            colorIndex++;
+        const stripeDecoType = window.createTextEditorDecorationType({
+          isWholeLine: true,
+          backgroundColor: new ThemeColor("tree.tableOddRowsBackground")
+        });
+        session.decorationTypes.set("__stripe__", stripeDecoType);
+
+        const stripes: Range[] = [];
+        let shaded = false;
+        blameData.forEach((info, i) => {
+          if (i > 0 && blameData[i - 1].revision !== info.revision) {
+            shaded = !shaded;
           }
-        }
-
-        const revisionLines = new Map<string, { lines: number[] }>();
-        for (let i = 0; i < blameData.length; i++) {
-          const key = blameData[i].revision ?? "unknown";
-          if (!revisionLines.has(key)) {
-            revisionLines.set(key, { lines: [] });
+          if (shaded) {
+            stripes.push(new Range(i, 0, i, 0));
           }
-          revisionLines.get(key)!.lines.push(i);
-        }
-
-        for (const [revision, data] of revisionLines) {
-          const colorIdx = revisionColorMap.get(revision) ?? 0;
-          const color = BLAME_COLORS[colorIdx];
-
-          const colorDecoType = window.createTextEditorDecorationType({
-            isWholeLine: true,
-            backgroundColor: color
-          });
-          session.decorationTypes.set(`__color_${revision}__`, colorDecoType);
-
-          const colorDecorations: DecorationOptions[] = data.lines.map(
-            line => ({
-              range: new Range(line, 0, line, 0)
-            })
-          );
-          editor.setDecorations(colorDecoType, colorDecorations);
-        }
+        });
+        editor.setDecorations(stripeDecoType, stripes);
       }
 
       session.ready = true;
@@ -454,7 +412,7 @@ export class BlameProvider implements Disposable {
         hoverMessage: this.createHoverMessage(info.revision, info.author),
         renderOptions: {
           before: {
-            contentText: info.revision ? `r${info.revision}` : "-"
+            contentText: info.revision ? `r${info.revision}` : "–"
           }
         }
       }));
@@ -469,7 +427,11 @@ export class BlameProvider implements Disposable {
           range: new Range(i, 0, i, 0),
           renderOptions: {
             before: {
-              contentText: info.author ? `${info.author}` : ""
+              contentText: info.author
+                ? info.author.length > 20
+                  ? `${info.author.slice(0, 19)}…`
+                  : info.author
+                : ""
             }
           }
         })
@@ -491,28 +453,20 @@ export class BlameProvider implements Disposable {
       editor.setDecorations(sepDecoType, sepDecorations);
     }
 
-    // Re-apply color decorations (skipped for large files, same as applyDecorations)
-    if (blameData.length <= BLAME_COLOR_LINE_LIMIT) {
-      const revisionLines = new Map<string, number[]>();
-      for (let i = 0; i < blameData.length; i++) {
-        const key = blameData[i].revision ?? "unknown";
-        if (!revisionLines.has(key)) {
-          revisionLines.set(key, []);
+    // Re-apply group shading (skipped for large files, as in applyDecorations)
+    const stripeDecoType = session.decorationTypes.get("__stripe__");
+    if (stripeDecoType) {
+      const stripes: Range[] = [];
+      let shaded = false;
+      blameData.forEach((info, i) => {
+        if (i > 0 && blameData[i - 1].revision !== info.revision) {
+          shaded = !shaded;
         }
-        revisionLines.get(key)!.push(i);
-      }
-
-      for (const [revision, lines] of revisionLines) {
-        const colorDecoType = session.decorationTypes.get(
-          `__color_${revision}__`
-        );
-        if (colorDecoType) {
-          const colorDecorations: DecorationOptions[] = lines.map(line => ({
-            range: new Range(line, 0, line, 0)
-          }));
-          editor.setDecorations(colorDecoType, colorDecorations);
+        if (shaded) {
+          stripes.push(new Range(i, 0, i, 0));
         }
-      }
+      });
+      editor.setDecorations(stripeDecoType, stripes);
     }
   }
 
@@ -524,7 +478,14 @@ export class BlameProvider implements Disposable {
     author: string | undefined
   ): MarkdownString {
     const md = new MarkdownString(undefined, true);
-    md.isTrusted = true;
+    // Only the two blame commands are trusted; arbitrary content in the
+    // revision or author fields can never turn into a command link.
+    md.isTrusted = {
+      enabledCommands: [
+        "svn.blame.traceRevision",
+        "svn.blame.tracePreviousRevision"
+      ]
+    };
 
     if (!revision) {
       md.appendMarkdown(`$(info) ${l10n.t("No blame info available")}`);
@@ -533,7 +494,8 @@ export class BlameProvider implements Disposable {
 
     md.appendMarkdown(`**${l10n.t("Revision")}:** r${revision}`);
     if (author) {
-      md.appendMarkdown(`  \n**${l10n.t("Author")}:** ${author}`);
+      md.appendMarkdown(`  \n**${l10n.t("Author")}:** `);
+      md.appendText(author);
     }
 
     md.appendMarkdown(`\n\n---\n\n`);

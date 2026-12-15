@@ -1,4 +1,4 @@
-import { commands, env, Uri, window } from "vscode";
+import { commands, env, Uri, window, l10n } from "vscode";
 import { SourceControlManager } from "../source_control_manager";
 import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
@@ -16,11 +16,11 @@ export class CopyPermalink extends Command {
     }
 
     if (!fileUri) {
-      window.showErrorMessage("No file is currently open");
+      window.showErrorMessage(l10n.t("No file is currently open"));
       return;
     }
     if (fileUri.scheme !== "file") {
-      window.showErrorMessage("File is not a local file");
+      window.showErrorMessage(l10n.t("File is not a local file"));
       return;
     }
 
@@ -33,7 +33,7 @@ export class CopyPermalink extends Command {
 
     const repository = await sourceControlManager.getRepositoryFromUri(fileUri);
     if (!repository) {
-      window.showErrorMessage("File is not in an SVN repository");
+      window.showErrorMessage(l10n.t("File is not in an SVN repository"));
       return;
     }
 
@@ -42,7 +42,7 @@ export class CopyPermalink extends Command {
 
       if (!info || !info.url || !info.commit || !info.commit.revision) {
         window.showErrorMessage(
-          "Could not retrieve SVN information for this file"
+          l10n.t("Could not retrieve SVN information for this file")
         );
         return;
       }
@@ -53,14 +53,14 @@ export class CopyPermalink extends Command {
       const clipboard = (env as any).clipboard;
       if (clipboard === undefined) {
         window.showErrorMessage(
-          "Clipboard is supported in VS Code 1.30 and newer"
+          l10n.t("Clipboard is supported in VS Code 1.30 and newer")
         );
         return;
       }
 
       await clipboard.writeText(permalink);
       window.showInformationMessage(
-        `Permalink copied to clipboard (revision ${revision})`
+        l10n.t("Permalink copied to clipboard (revision {0})", revision)
       );
     } catch (error) {
       await handleSvnError(error, "copyPermalink");

@@ -13,6 +13,7 @@ import {
   TextEditor,
   Uri,
   ViewColumn,
+  l10n,
   window,
   workspace,
   WorkspaceEdit
@@ -24,6 +25,7 @@ import {
   LineChange
 } from "../common/types";
 import { exists, readFile, stat, unlink } from "../fs";
+import SvnError from "../svnError";
 import { inputIgnoreList } from "../ignoreitems";
 import { applyLineChanges } from "../lineChanges";
 import { SourceControlManager } from "../source_control_manager";
@@ -137,8 +139,23 @@ export abstract class Command implements Disposable {
         return Promise.resolve(method.apply(this, [repository, ...args]));
       });
 
-      return result.catch(err => {
-        console.error(err);
+      // The individual commands handle the errors they expect (an SVN failure
+      // with a specific fix). Anything that still reaches here was not
+      // anticipated — a programming error, or a rejected promise in code that
+      // forgot to await — and used to vanish into the console with no trace
+      // in the UI: the command simply did nothing. Report it once, in the
+      // same wording as `handleSvnError`, and keep the stack in the log.
+      return result.catch(async err => {
+        console.error("SVN: command failed", err);
+
+        if (err instanceof SvnError) {
+          await handleSvnError(err, "command");
+          return;
+        }
+
+        window.showErrorMessage(
+          l10n.t("SVN operation failed: {0}", String(err?.message ?? err))
+        );
       });
     };
 
@@ -465,8 +482,11 @@ export abstract class Command implements Disposable {
       if (await exists(tempFile)) {
         try {
           await unlink(tempFile);
-        } catch {
-          // TODO(cjohnston)//log error
+        } catch (error) {
+          // A stale patch file that cannot be removed is not fatal: the
+          // document below is opened fresh and written over, so the only
+          // consequence is a file left on disk. Log it instead of dropping it.
+          console.warn("SVN: could not remove the previous patch file", error);
         }
       }
 
@@ -536,7 +556,7 @@ export abstract class Command implements Disposable {
         const ignored = await inputIgnoreList(repository, resources);
 
         if (ignored) {
-          window.showInformationMessage(`File(s) is now being ignored`);
+          window.showInformationMessage(l10n.t("File(s) is now being ignored"));
         }
       } catch (error) {
         await handleSvnError(error, "addToIgnore");

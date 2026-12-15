@@ -3,6 +3,7 @@
 import * as cp from "child_process";
 import * as fs from "fs";
 import * as path from "path";
+import { l10n, window } from "vscode";
 import { configuration } from "./configuration";
 
 const isWindows = process.platform === "win32";
@@ -461,6 +462,31 @@ function execCommand(argv: string[], cwd: string): Promise<void> {
 }
 
 /**
+ * Variables that expand to a property of one specific file. A hook command
+ * referencing any of them means something different for every file and must
+ * run once per file; a command using only `$(files)`/`$(cwd)`/`$(svn)` (or no
+ * variables) is identical for every file and runs once per operation.
+ */
+const PER_FILE_VARIABLES = new Set([
+  "file",
+  "fileName",
+  "fileBaseName",
+  "fileExt",
+  "fileDir"
+]);
+
+export function usesPerFileVariables(command: string): boolean {
+  for (const token of tokenize(command)) {
+    for (const part of token.parts) {
+      if ("variable" in part && PER_FILE_VARIABLES.has(part.variable)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Run hooks for a given SVN command timing (pre/post) and command name.
  * @param timing - "pre" or "post"
  * @param svnCommand - SVN command name (e.g., "add", "remove", "commit")
@@ -478,27 +504,63 @@ export async function runHook(
   const hookName = `${timing}${svnCommand.charAt(0).toUpperCase()}${svnCommand.slice(1)}`;
   const hooks = getHooks().filter(h => h.hook === hookName);
 
+  const invoke = async (command: string, file: string) => {
+    const argv = buildCommandArgs(command, file, files, cwd, svnPath);
+    try {
+      await execCommand(argv, cwd);
+    } catch (error) {
+      if (error instanceof HookError) {
+        // Re-throw with the real hook name so callers can identify which
+        // hook aborted the operation.
+        throw new HookError(hookName, error.exitCode, error.message);
+      }
+      console.error(`SVN Hook [${hookName}] failed for file "${file}":`, error);
+      throw error;
+    }
+  };
+
   for (const hook of hooks) {
     if (!hook.command) {
       continue;
     }
 
-    for (const file of files) {
-      const argv = buildCommandArgs(hook.command, file, files, cwd, svnPath);
-      try {
-        await execCommand(argv, cwd);
-      } catch (error) {
-        if (error instanceof HookError) {
-          // Re-throw with the real hook name so callers can identify which
-          // hook aborted the operation.
-          throw new HookError(hookName, error.exitCode, error.message);
-        }
-        console.error(
-          `SVN Hook [${hookName}] failed for file "${file}":`,
-          error
-        );
-        throw error;
+    if (usesPerFileVariables(hook.command)) {
+      for (const file of files) {
+        await invoke(hook.command, file);
       }
+    } else {
+      // One run for the whole operation; `$(files)` still receives the full
+      // list. `file` is only used for variables this command does not have.
+      await invoke(hook.command, files[0] ?? "");
     }
+  }
+}
+
+/**
+ * Run post-operation hooks without letting their failure escape.
+ *
+ * A post hook runs *after* the SVN operation succeeded. Throwing its failure
+ * up the call stack makes the command layer report "SVN operation failed" for
+ * an operation that actually completed — after a commit this invites the user
+ * to retry and commit twice. Surface it as a warning instead; only pre hooks
+ * are gates.
+ */
+export async function runPostHook(
+  svnCommand: string,
+  files: string[],
+  cwd: string,
+  svnPath: string = "svn"
+): Promise<void> {
+  try {
+    await runHook("post", svnCommand, files, cwd, svnPath);
+  } catch (error) {
+    console.error(`SVN Hook [post${svnCommand}] failed:`, error);
+    window.showWarningMessage(
+      l10n.t(
+        "Post-{0} hook failed (the SVN operation itself succeeded): {1}",
+        svnCommand,
+        error instanceof Error ? error.message : String(error)
+      )
+    );
   }
 }

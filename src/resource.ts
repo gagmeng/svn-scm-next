@@ -1,6 +1,7 @@
 import {
   Command,
   FileDecoration,
+  l10n,
   SourceControlResourceDecorations,
   SourceControlResourceState,
   ThemeColor,
@@ -58,7 +59,7 @@ export class Resource implements SourceControlResourceState {
     if (!this.remote && this.type === Status.CONFLICTED) {
       return {
         command: "svn.openMergeEditor",
-        title: "Open in Merge Editor",
+        title: l10n.t("Open in Merge Editor"),
         arguments: [this]
       };
     }
@@ -72,7 +73,7 @@ export class Resource implements SourceControlResourceState {
     if (!this.remote && changesLeftClick === "open") {
       return {
         command: "svn.openFile",
-        title: "Open file",
+        title: l10n.t("Open File"),
         arguments: [this]
       };
     }
@@ -80,21 +81,21 @@ export class Resource implements SourceControlResourceState {
     if (this.remote || diffHead) {
       return {
         command: "svn.openResourceHead",
-        title: "Open Diff With Head",
+        title: l10n.t("Open Diff With Head"),
         arguments: [this]
       };
     }
 
     return {
       command: "svn.openResourceBase",
-      title: "Open Diff With Base",
+      title: l10n.t("Open Diff With Base"),
       arguments: [this]
     };
   }
 
   private get tooltip(): string {
     if (this.type === Status.ADDED && this.renameResourceUri) {
-      return "Renamed from " + this.renameResourceUri.fsPath;
+      return l10n.t("Renamed from {0}", this.renameResourceUri.fsPath);
     }
 
     if (
@@ -102,12 +103,41 @@ export class Resource implements SourceControlResourceState {
       this.props &&
       this.props !== PropStatus.NONE
     ) {
-      return (
-        "Property " + this.props.charAt(0).toUpperCase() + this.props.slice(1)
-      );
+      return this.props === PropStatus.CONFLICTED
+        ? l10n.t("Property conflict")
+        : l10n.t("Properties modified");
     }
 
-    return this.type.charAt(0).toUpperCase() + this.type.slice(1);
+    return this.statusLabel;
+  }
+
+  /**
+   * Human-readable status, shared by the tooltip and the source-control
+   * hover. The raw enum values stay in `type` for command dispatch.
+   */
+  private get statusLabel(): string {
+    switch (this.type) {
+      case Status.MODIFIED:
+        return l10n.t("Modified");
+      case Status.ADDED:
+        return l10n.t("Added");
+      case Status.DELETED:
+        return l10n.t("Deleted");
+      case Status.MISSING:
+        return l10n.t("Missing");
+      case Status.UNVERSIONED:
+        return l10n.t("Unversioned");
+      case Status.REPLACED:
+        return l10n.t("Replaced");
+      case Status.CONFLICTED:
+        return l10n.t("Conflicted");
+      case Status.IGNORED:
+        return l10n.t("Ignored");
+      case Status.EXTERNAL:
+        return l10n.t("External");
+      default:
+        return this.type;
+    }
   }
 
   private get strikeThrough(): boolean {
@@ -159,6 +189,12 @@ export class Resource implements SourceControlResourceState {
       case Status.MISSING:
         return new ThemeColor("gitDecoration.deletedResourceForeground");
       case Status.ADDED:
+        // 重命名在 `letter` 里是 "R"，颜色也要与其他新增区分开。
+        return new ThemeColor(
+          this.renameResourceUri
+            ? "gitDecoration.renamedResourceForeground"
+            : "gitDecoration.addedResourceForeground"
+        );
       case Status.UNVERSIONED:
         return new ThemeColor("gitDecoration.untrackedResourceForeground");
       case Status.EXTERNAL:

@@ -40,6 +40,10 @@ import OperationsImpl from "./operationsImpl";
 import { PathNormalizer } from "./pathNormalizer";
 import { IRemoteRepository } from "./remoteRepository";
 import { Resource } from "./resource";
+import {
+  classifyStatuses,
+  withoutExternalChildren
+} from "./statusClassification";
 import { StatusBarCommands } from "./statusbar/statusBarCommands";
 import { SvnDecorations } from "./decorationProvider";
 import { SvnHistoryProvider } from "./historyProvider";
@@ -58,8 +62,34 @@ import {
   timeout,
   toDisposable
 } from "./util";
-import { match, matchAll } from "./util/globMatch";
+import { match } from "./util/globMatch";
 import { RepositoryFilesWatcher } from "./watchers/repositoryFilesWatcher";
+
+/**
+ * What the progress notification says while an operation runs. Without a title
+ * the notification reads "Running 'SVN'" for everything; naming the command
+ * tells the user what a cancel would stop.
+ */
+function operationTitle(operation: Operation): string {
+  switch (operation) {
+    case Operation.Update:
+      return l10n.t("Updating from the repository…");
+    case Operation.Commit:
+      return l10n.t("Committing changes…");
+    case Operation.Merge:
+      return l10n.t("Merging…");
+    case Operation.ApplyPatch:
+      return l10n.t("Applying patch…");
+    case Operation.SwitchBranch:
+      return l10n.t("Switching branch…");
+    case Operation.Revert:
+      return l10n.t("Reverting…");
+    case Operation.CleanUp:
+      return l10n.t("Cleaning up the working copy…");
+    default:
+      return l10n.t("Running SVN…");
+  }
+}
 
 function shouldShowProgress(operation: Operation): boolean {
   switch (operation) {
@@ -259,7 +289,8 @@ export class Repository implements IRemoteRepository {
 
     this.sourceControl.count = 0;
     this.sourceControl.inputBox.placeholder = l10n.t(
-      "Message (press Ctrl+Enter to commit)"
+      "Commit message ({0} to commit)",
+      process.platform === "darwin" ? "⌘ Enter" : "Ctrl+Enter"
     );
     this.sourceControl.acceptInputCommand = {
       command: "svn.commitWithMessage",
@@ -293,7 +324,7 @@ export class Repository implements IRemoteRepository {
 
     this.stagedChanges = this.sourceControl.createResourceGroup(
       "staged",
-      l10n.t("Wait for commit")
+      l10n.t("Staged Changes")
     ) as ISvnResourceGroup;
     this.changes = this.sourceControl.createResourceGroup(
       "changes",
@@ -656,15 +687,11 @@ export class Repository implements IRemoteRepository {
       );
     }
 
-    const statusesRepository = statuses.filter(status => {
-      if (status.status === Status.EXTERNAL) {
-        return false;
-      }
-
-      return !this.statusExternal.some(external =>
-        isDescendant(external.path, status.path)
-      );
-    });
+    // 外部副本会把自己覆盖的整棵子树再报一遍，这里要把那些子条目滤掉。
+    const statusesRepository = withoutExternalChildren(
+      statuses,
+      new Set(this.statusExternal.map(external => external.path))
+    );
 
     const hideUnversioned = configuration.get<boolean>(
       "sourceControl.hideUnversioned"
@@ -672,97 +699,37 @@ export class Repository implements IRemoteRepository {
 
     const ignoreList = configuration.get<string[]>("sourceControl.ignore");
 
-    for (const status of statusesRepository) {
-      if (status.path === ".") {
-        this.isIncomplete = status.status === Status.INCOMPLETE;
-        this.needCleanUp = status.wcStatus.locked;
-      }
+    // 冲突残留文件（foo.mine、foo.r123…）的判断要回答「foo 本身是否也在
+    // 状态里」。逐条对全量状态做线性查找是 O(未版本化 × 全部)，未版本化
+    // 文件多（node_modules、构建产物）时会拖慢整次刷新，因此先建索引。
+    const statusPaths = new Set(statuses.map(status => status.path));
 
-      // If exists a switched item, the repository is incomplete
-      // To simulate, run "svn switch" and kill "svn" proccess
-      // After, run "svn update"
-      if (status.wcStatus.switched) {
-        this.isIncomplete = true;
-      }
+    // 分类规则本身在 `statusClassification.ts` 里，可以脱离工作副本测试。
+    const classified = classifyStatuses(statusesRepository, {
+      workspaceRoot: this.workspaceRoot,
+      excludeList,
+      ignoreList,
+      hideUnversioned,
+      statusPaths
+    });
 
-      if (
-        status.wcStatus.locked ||
-        status.wcStatus.switched ||
-        status.status === Status.INCOMPLETE
-      ) {
-        // On commit, `svn status` return all locked files with status="normal" and props="none"
-        continue;
-      }
+    this.isIncomplete = classified.isIncomplete;
+    this.needCleanUp = classified.needCleanUp;
+    this.statusIgnored = classified.ignored;
+    remoteChanges.push(...classified.remoteChanges);
 
-      if (matchAll(status.path, excludeList, { dot: true })) {
-        continue;
-      }
+    changes.push(...classified.changes);
+    conflicts.push(...classified.conflicts);
+    unversioned.push(...classified.unversioned);
+    classified.changelists.forEach((resources, changelist) => {
+      const existing = changelists.get(changelist);
 
-      const uri = Uri.file(path.join(this.workspaceRoot, status.path));
-      const renameUri = status.rename
-        ? Uri.file(path.join(this.workspaceRoot, status.rename))
-        : undefined;
-
-      if (status.reposStatus) {
-        remoteChanges.push(status);
-      }
-
-      const resource = new Resource(
-        uri,
-        status.status,
-        renameUri,
-        status.props
-      );
-
-      if (
-        (status.status === Status.NORMAL || status.status === Status.NONE) &&
-        (status.props === Status.NORMAL || status.props === Status.NONE) &&
-        !status.changelist
-      ) {
-        // Ignore non changed itens
-        continue;
-      } else if (status.status === Status.IGNORED) {
-        this.statusIgnored.push(status);
-      } else if (status.status === Status.CONFLICTED) {
-        conflicts.push(resource);
-      } else if (status.status === Status.UNVERSIONED) {
-        if (hideUnversioned) {
-          continue;
-        }
-
-        const matches = status.path.match(
-          /(.+?)\.(mine|working|merge-\w+\.r\d+|r\d+)$/
-        );
-
-        // If file end with (mine, working, merge, etc..) and has file without extension
-        if (
-          matches &&
-          matches[1] &&
-          statuses.some(s => s.path === matches[1])
-        ) {
-          continue;
-        }
-        if (
-          ignoreList.length > 0 &&
-          matchAll(path.sep + status.path, ignoreList, {
-            dot: true,
-            matchBase: true
-          })
-        ) {
-          continue;
-        }
-        unversioned.push(resource);
-      } else if (status.changelist) {
-        let changelist = changelists.get(status.changelist);
-        if (!changelist) {
-          changelist = [];
-        }
-        changelist.push(resource);
-        changelists.set(status.changelist, changelist);
+      if (existing) {
+        existing.push(...resources);
       } else {
-        changes.push(resource);
+        changelists.set(changelist, resources);
       }
-    }
+    });
 
     // Split changes into staged and unstaged
     const staged: Resource[] = [];
@@ -984,8 +951,14 @@ export class Repository implements IRemoteRepository {
     return this.run(Operation.Add, () => this.repository.addFiles(files));
   }
 
-  public async lock(files: string[], message?: string) {
-    return this.run(Operation.Lock, () => this.repository.lock(files, message));
+  public async lock(files: string[], message?: string, force: boolean = false) {
+    return this.run(Operation.Lock, () =>
+      this.repository.lock(files, message, force)
+    );
+  }
+
+  public async unlock(files: string[], force: boolean = false) {
+    return this.run(Operation.Lock, () => this.repository.unlock(files, force));
   }
 
   public async addChangelist(files: string[], changelist: string) {
@@ -1028,20 +1001,31 @@ export class Repository implements IRemoteRepository {
     reintegrate: boolean = false,
     accept_action: string = "postpone"
   ) {
-    await this.run(Operation.Merge, async () => {
-      await this.repository.merge(name, reintegrate, accept_action);
-      this.updateRemoteChangedFiles();
-    });
+    await this.run(
+      Operation.Merge,
+      async signal => {
+        await this.repository.merge(name, reintegrate, accept_action, signal);
+        this.updateRemoteChangedFiles();
+      },
+      true
+    );
   }
 
   public async updateRevision(
-    ignoreExternals: boolean = false
+    ignoreExternals: boolean = false,
+    cancellable: boolean = false
   ): Promise<string> {
-    return this.run<string>(Operation.Update, async () => {
-      const response = await this.repository.update(ignoreExternals);
-      this.updateRemoteChangedFiles();
-      return response;
-    });
+    return this.run<string>(
+      Operation.Update,
+      async signal => {
+        const response = await this.repository.update(ignoreExternals, signal);
+        if (!signal?.aborted) {
+          this.updateRemoteChangedFiles();
+        }
+        return response;
+      },
+      cancellable
+    );
   }
 
   /**
@@ -1083,8 +1067,10 @@ export class Repository implements IRemoteRepository {
   }
 
   public async commitFiles(message: string, files: any[]) {
-    return this.run(Operation.Commit, () =>
-      this.repository.commitFiles(message, files)
+    return this.run(
+      Operation.Commit,
+      signal => this.repository.commitFiles(message, files, signal),
+      true
     );
   }
 
@@ -1108,6 +1094,20 @@ export class Repository implements IRemoteRepository {
     return this.run(Operation.Patch, () => this.repository.patch(files));
   }
 
+  /**
+   * The patch between two revisions. Used by the log window's compare action,
+   * which works on remote-only log sources too, so the target is explicit.
+   */
+  public async diffRange(
+    from: string,
+    to: string,
+    target?: string | Uri
+  ): Promise<string> {
+    return this.run(Operation.Patch, () =>
+      this.repository.diffRange(from, to, target)
+    );
+  }
+
   public async patchBuffer(files: string[]) {
     return this.run(Operation.Patch, () => this.repository.patchBuffer(files));
   }
@@ -1115,6 +1115,36 @@ export class Repository implements IRemoteRepository {
   public async patchChangelist(changelistName: string) {
     return this.run(Operation.Patch, () =>
       this.repository.patchChangelist(changelistName)
+    );
+  }
+
+  public async applyPatch(patchFile: string) {
+    return this.run(
+      Operation.ApplyPatch,
+      signal => this.repository.applyPatch(patchFile, signal),
+      true
+    );
+  }
+
+  public async propget(propName: string, target: string): Promise<string> {
+    return this.run(Operation.Info, () =>
+      this.repository.propget(propName, target)
+    );
+  }
+
+  public async propset(
+    propName: string,
+    value: string,
+    target: string
+  ): Promise<void> {
+    return this.run(Operation.Ignore, () =>
+      this.repository.propset(propName, value, target)
+    );
+  }
+
+  public async propdel(propName: string, target: string): Promise<void> {
+    return this.run(Operation.Ignore, () =>
+      this.repository.propdel(propName, target)
     );
   }
 
@@ -1160,6 +1190,22 @@ export class Repository implements IRemoteRepository {
     );
   }
 
+  public async plainLogAdvancedStreaming(
+    searches: string[],
+    range: string | undefined,
+    onStdout: (chunk: Buffer) => void,
+    signal?: AbortSignal
+  ) {
+    return this.run(Operation.Log, () =>
+      this.repository.plainLogAdvancedStreaming(
+        searches,
+        range,
+        onStdout,
+        signal
+      )
+    );
+  }
+
   public async plainLogByTextBuffer(search: string) {
     return this.run(Operation.Log, () =>
       this.repository.plainLogByTextBuffer(search)
@@ -1171,10 +1217,11 @@ export class Repository implements IRemoteRepository {
     rto: string,
     limit: number,
     target?: string | Uri,
-    search?: string
+    search?: string,
+    signal?: AbortSignal
   ) {
     return this.run(Operation.Log, () =>
-      this.repository.log(rfrom, rto, limit, target, search)
+      this.repository.log(rfrom, rto, limit, target, search, signal)
     );
   }
 
@@ -1299,24 +1346,45 @@ export class Repository implements IRemoteRepository {
       return [];
     }
 
-    const credentials = JSON.parse(secret) as Array<IStoredAuth>;
-
-    return credentials;
+    // A corrupted secret (truncated write, manual edit) must not break the
+    // whole auth retry chain — treat it as "no stored credentials".
+    try {
+      const credentials = JSON.parse(secret);
+      if (!Array.isArray(credentials)) {
+        return [];
+      }
+      return credentials.filter(
+        (c): c is IStoredAuth =>
+          c !== null &&
+          typeof c === "object" &&
+          typeof c.account === "string" &&
+          typeof c.password === "string"
+      );
+    } catch {
+      return [];
+    }
   }
+
+  /** Cap so the secret cannot grow without bound over the extension's life. */
+  private static readonly MAX_STORED_AUTHS = 20;
 
   public async saveAuth(): Promise<void> {
     if (this.canSaveAuth && this.username && this.password) {
-      const secret = await this.secrets.get(this.getCredentialServiceName());
-      let credentials: Array<IStoredAuth> = [];
-
-      if (typeof secret === "string") {
-        credentials = JSON.parse(secret) as Array<IStoredAuth>;
-      }
+      // Replace any older entry for the same account instead of stacking
+      // duplicates — otherwise every re-login grew the secret forever and a
+      // changed password kept the stale one on record.
+      const credentials = (await this.loadStoredAuths()).filter(
+        c => c.account !== this.username
+      );
 
       credentials.push({
         account: this.username,
         password: this.password
       });
+
+      while (credentials.length > Repository.MAX_STORED_AUTHS) {
+        credentials.shift();
+      }
 
       await this.secrets.store(
         this.getCredentialServiceName(),
@@ -1325,6 +1393,25 @@ export class Repository implements IRemoteRepository {
 
       this.canSaveAuth = false;
     }
+  }
+
+  /** Remove one stored account. Returns whether anything was removed. */
+  public async removeAuth(account: string): Promise<boolean> {
+    const credentials = await this.loadStoredAuths();
+    const remaining = credentials.filter(c => c.account !== account);
+    if (remaining.length === credentials.length) {
+      return false;
+    }
+    await this.secrets.store(
+      this.getCredentialServiceName(),
+      JSON.stringify(remaining)
+    );
+    return true;
+  }
+
+  /** Drop every stored credential for this repository. */
+  public async clearAuths(): Promise<void> {
+    await this.secrets.delete(this.getCredentialServiceName());
   }
 
   public async promptAuth(): Promise<IAuth | undefined> {
@@ -1365,13 +1452,20 @@ export class Repository implements IRemoteRepository {
 
   private async run<T>(
     operation: Operation,
-    runOperation: () => Promise<T> = () => Promise.resolve<any>(null)
+    runOperation: (signal?: AbortSignal) => Promise<T> = () =>
+      Promise.resolve<any>(null),
+    /**
+     * Show the progress as cancellable and hand the operation an abort signal
+     * wired to it. Operations that cannot be interrupted safely (commit, a
+     * merge half-way through) simply ignore the signal.
+     */
+    cancellable = false
   ): Promise<T> {
     if (this.state !== RepositoryState.Idle) {
       throw new Error("Repository not initialized");
     }
 
-    const run = async () => {
+    const run = async (signal?: AbortSignal) => {
       // `start` and the event belong inside the try: a listener that throws
       // synchronously would otherwise skip `finally` and leak the operation
       // count, leaving the repository permanently "busy".
@@ -1380,7 +1474,14 @@ export class Repository implements IRemoteRepository {
       try {
         this._onRunOperation.fire(operation);
 
-        const result = await this.retryRun(runOperation);
+        const result = await this.retryRun(() => runOperation(signal));
+
+        // A cancelled operation leaves the working copy in whatever state svn
+        // reached; a status scan now would show a half-applied update as if it
+        // were final. The next normal operation refreshes it.
+        if (signal?.aborted) {
+          return result;
+        }
 
         const checkRemote = operation === Operation.StatusRemote;
 
@@ -1390,6 +1491,17 @@ export class Repository implements IRemoteRepository {
 
         return result;
       } catch (err: unknown) {
+        // 用户取消：进程被杀，工作副本可能只更新了一半。这不是仓库消失，
+        // 不做“仓库已关闭/不存在”的判断，原样上抛让命令层按取消处理。
+        if (
+          typeof err === "object" &&
+          err !== null &&
+          "svnErrorCode" in err &&
+          (err as any).svnErrorCode === svnErrorCodes.Cancelled
+        ) {
+          throw err;
+        }
+
         if (
           typeof err === "object" &&
           err !== null &&
@@ -1411,9 +1523,35 @@ export class Repository implements IRemoteRepository {
       }
     };
 
-    return shouldShowProgress(operation)
-      ? window.withProgress({ location: ProgressLocation.SourceControl }, run)
-      : run();
+    if (!shouldShowProgress(operation)) {
+      return run();
+    }
+
+    if (!cancellable) {
+      return window.withProgress(
+        { location: ProgressLocation.SourceControl },
+        () => run()
+      );
+    }
+
+    return window.withProgress(
+      {
+        location: ProgressLocation.SourceControl,
+        cancellable: true,
+        title: operationTitle(operation)
+      },
+      async (_progress, token) => {
+        const controller = new AbortController();
+        const subscription = token.onCancellationRequested(() =>
+          controller.abort()
+        );
+        try {
+          return await run(controller.signal);
+        } finally {
+          subscription.dispose();
+        }
+      }
+    );
   }
 
   private async retryRun<T>(
@@ -1450,8 +1588,11 @@ export class Repository implements IRemoteRepository {
             accounts = await this.loadStoredAuths();
           }
 
-          // each attempt, try a different account
-          const index = accounts.length - 1;
+          // Each attempt tries a different account, newest first. `attempt`
+          // counts the first (unauthenticated) try as 1, so attempt 2 maps to
+          // the most recently stored account and the loop bound
+          // `1 + accounts.length` exactly walks the whole list.
+          const index = accounts.length - (attempt - 1);
           if (typeof accounts[index] !== "undefined") {
             this.username = accounts[index].account;
             this.password = accounts[index].password;

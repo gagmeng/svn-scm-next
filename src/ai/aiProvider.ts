@@ -21,7 +21,37 @@ const DEFAULT_PROMPT =
   "Generate a concise and clear commit message for the following SVN diff. " +
   "Use the conventional commit format if appropriate (e.g., feat:, fix:, refactor:, etc.). " +
   "Write the commit message in the language matching the locale code: {language}. " +
-  "Output ONLY the plain text commit message. Do NOT use markdown formatting, code blocks, or any wrapping:\n\n{diff}";
+  "Output ONLY the plain text commit message. Do NOT use markdown formatting, code blocks, or any wrapping:{history}\n\n{diff}";
+
+/**
+ * Build the prompt from the configured template. `{history}` is optional in
+ * custom templates: when it is absent the style examples are appended so the
+ * feature still works for templates written before it existed.
+ */
+function buildPrompt(diff: string, history: string[]): string {
+  const promptTemplate =
+    configuration.get<string>("ai.prompt") || DEFAULT_PROMPT;
+  const language = env.language;
+
+  let historySection = "";
+  if (history.length > 0) {
+    historySection =
+      "\n\nRecent commit messages from this repository " +
+      "(match their language and writing style):\n" +
+      history.map(message => `- ${message}`).join("\n");
+  }
+
+  let prompt = promptTemplate
+    .replace("{language}", language)
+    .replace("{diff}", diff)
+    .replace("{history}", historySection);
+
+  if (!promptTemplate.includes("{history}") && historySection) {
+    prompt += historySection;
+  }
+
+  return prompt;
+}
 
 export class AIProvider {
   /**
@@ -30,7 +60,8 @@ export class AIProvider {
   public async generateCommitMessage(
     diff: string,
     progress: Progress<{ message?: string }>,
-    token: CancellationToken
+    token: CancellationToken,
+    history: string[] = []
   ): Promise<string> {
     const models = await this.selectModel();
     if (models.length === 0) {
@@ -46,12 +77,7 @@ export class AIProvider {
       message: l10n.t("Generating commit message with {0}...", model.name)
     });
 
-    const promptTemplate =
-      configuration.get<string>("ai.prompt") || DEFAULT_PROMPT;
-    const language = env.language;
-    const prompt = promptTemplate
-      .replace("{language}", language)
-      .replace("{diff}", diff);
+    const prompt = buildPrompt(diff, history);
 
     const messages = [LanguageModelChatMessage.User(prompt)];
 
@@ -76,15 +102,20 @@ export class AIProvider {
     diffPromise: Promise<string>,
     progress: Progress<{ message?: string }>,
     token: CancellationToken,
-    onChunk?: (text: string) => void
+    onChunk?: (text: string) => void,
+    historyPromise: Promise<string[]> = Promise.resolve([])
   ): Promise<string> {
     const totalStart = Date.now();
     outputChannel.info("[AI Commit] Start");
 
     const parallelStart = Date.now();
-    const [diff, models] = await Promise.all([diffPromise, this.selectModel()]);
+    const [diff, models, history] = await Promise.all([
+      diffPromise,
+      this.selectModel(),
+      historyPromise
+    ]);
     outputChannel.info(
-      `[AI Commit] Diff + Model selection: ${Date.now() - parallelStart}ms (diff: ${diff.length} chars, model: ${models[0]?.name ?? "none"})`
+      `[AI Commit] Diff + Model selection: ${Date.now() - parallelStart}ms (diff: ${diff.length} chars, model: ${models[0]?.name ?? "none"}, history: ${history.length})`
     );
 
     if (!diff || diff.trim().length === 0) {
@@ -106,12 +137,7 @@ export class AIProvider {
       message: l10n.t("Generating commit message with {0}...", model.name)
     });
 
-    const promptTemplate =
-      configuration.get<string>("ai.prompt") || DEFAULT_PROMPT;
-    const language = env.language;
-    const prompt = promptTemplate
-      .replace("{language}", language)
-      .replace("{diff}", diff);
+    const prompt = buildPrompt(diff, history);
 
     const messages = [LanguageModelChatMessage.User(prompt)];
 
@@ -161,7 +187,13 @@ export class AIProvider {
     const allModels = await lm.selectChatModels();
 
     if (modelConfig) {
-      const matched = allModels.filter(m => m.id === modelConfig);
+      // Accept both shapes: the exact `model.id` that "Select AI Model"
+      // stores, and the documented `vendor/family` form (e.g.
+      // `copilot/gpt-4o`). A hand-configured vendor/family silently matching
+      // nothing was a documented-but-broken path.
+      const matched = allModels.filter(
+        m => m.id === modelConfig || `${m.vendor}/${m.family}` === modelConfig
+      );
       if (matched.length > 0) {
         return matched;
       }

@@ -1,4 +1,4 @@
-import { QuickPickItem, window } from "vscode";
+import { QuickPickItem, window, l10n } from "vscode";
 import { configuration } from "./helpers/configuration";
 import ChangeListItem from "./quickPickItems/changeListItem";
 import IgnoredChangeListItem from "./quickPickItems/ignoredChangeListItem";
@@ -100,7 +100,7 @@ export async function inputCommitChangelist(repository: Repository) {
   const picks: ChangeListItem[] = getCommitChangelistPickOptions(repository);
 
   if (picks.length === 0) {
-    window.showInformationMessage("There are no changes to commit.");
+    window.showInformationMessage(l10n.t("There are no changes to commit."));
     return;
   }
 
@@ -110,7 +110,7 @@ export async function inputCommitChangelist(repository: Repository) {
     choice = picks[0];
   } else {
     choice = await window.showQuickPick(picks, {
-      placeHolder: "Select a changelist to commit"
+      placeHolder: l10n.t("Select a changelist to commit")
     });
   }
 
@@ -163,12 +163,12 @@ export async function getPatchChangelist(repository: Repository) {
   const picks: QuickPickItem[] = patchChangelistOptions(repository);
 
   if (!picks.length) {
-    window.showErrorMessage("No changelists to pick from");
+    window.showErrorMessage(l10n.t("No changelists to pick from"));
     return;
   }
 
   const selectedChoice: any = await window.showQuickPick(picks, {
-    placeHolder: "Select a changelist"
+    placeHolder: l10n.t("Select a changelist")
   });
   if (!selectedChoice) {
     return;

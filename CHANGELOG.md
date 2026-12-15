@@ -1,3 +1,44 @@
+## 2.25.0 (2026-12-14)
+
+### Features
+
+* **Cancellable update** — `SVN: Update` now shows a progress notification with a cancel button, and cancelling really kills the `svn` process (including its children on Windows) instead of waiting for a download to finish. A cancelled update is reported as "Update cancelled." rather than as an error, and the status refresh of a half-applied working copy is skipped.
+* **Progress titles** — The progress notification now names the running operation ("Updating from the repository…", "Committing changes…", "Merging…", …) instead of the generic "Running 'SVN'", so a cancel button says what it would stop.
+* **Filter the log by author, path and date** — The log table's filter accepts `author:`, `path:` and `date:` conditions alongside free words, and they combine: `path:widget author:bob date:>=2026-11-01`. `date:` takes one day, an inclusive range (`2026-10-01..2026-11-30`) or an open bound (`>=`/`<=`). A malformed condition degrades to a plain word instead of hiding every row.
+* **Compare two revisions from the log table** — Select a row and pick "Compare with revision…" to diff the file lists of two commits, or compare a file against an arbitrary revision.
+* **Preview a file before committing** — The commit window lists the files about to be committed; each one opens its `svn diff` patch in an editor, so the commit can be checked before it happens.
+* **Log pages persist across reloads** — A large history repository no longer starts from `svn log` again on every window reload. The pages a source has already fetched are stored per workspace (capped at 20 sources) and merged with a fresh first page on reopen; unfetched ranges are never assumed.
+* **Incremental log table rendering** — Appending a page now adds only the new rows instead of rebuilding the whole table, and changing the sort, the filter or the source still rebuilds it.
+* **One log view instead of two** — The "SVN Log" tree and the "SVN Log Table" table showed the same revisions, so the tree is retired. The table is now the single "SVN Log" view in the SCM container, expanded by default and titled the same in its editor tab. Everything the tree alone could do moved with it: the title bar carries refresh, "Add log source", "Show log for repository root" and "Open in editor tab", and the toolbar gained its own add/remove buttons for the active source (a user-added source can be removed; a working-copy source cannot, since the next repository event would bring it back). `SVN: Remove log source` stays in the command palette as a no-argument command that removes whichever source the log view is currently showing, warning instead of failing when there is no selection or the source belongs to an open working copy. Sorting, filtering, paging, per-row actions and the changed-file panel are unchanged.
+* **Apply Patch** — New `SVN: Apply Patch…` closes the patch round-trip: pick a `.patch`/`.diff` file and it is applied to the working copy with `svn patch`, with a cancellable progress notification.
+* **Advanced log search** — New `SVN: Search Log (Advanced)…` combines author, message keyword and a date range (`YYYY-MM-DD~YYYY-MM-DD` or a single day) into one server-side filtered `svn log` (multiple `--search` conditions plus `-r {date}:{date}`), streamed live into a virtual document and cancellable.
+* **Cancellation everywhere it matters** — Commit, merge, checkout and apply-patch now run with a real cancel button wired through an `AbortController` down to the killed `svn` process; the log table's "Load all" button turns into "Cancel loading" while a walk is in flight, and cancelling keeps the batches already loaded.
+* **Credential management** — New `SVN: Manage Credentials` lists the accounts stored for a repository (passwords are never shown) and removes one or all of them.
+* **Inline blame** — GitLens-style current-line blame (`author • r123`) at the end of the cursor line, lazily fetched once per file, cached until save, refreshed after save. Controlled by `svn.inlineBlame.enabled` (default on).
+* **Property editing** — New `SVN: Edit svn:ignore…` and `SVN: Edit svn:externals…` edit the directory property directly: check entries to remove them, add new ones, and an empty result deletes the property (`propdel`).
+* **Lock management** — New `SVN: Manage Locks…` shows who holds the file lock (owner, date, comment, parsed from `svn info`) and offers lock / steal (`lock --force`) / unlock / break (`unlock --force`); `SVN: Unlock` is also in the editor context menu.
+* **AI commit message learns your style** — Generation now injects the most recent commit messages as style examples (`svn.ai.useHistoryStyle`, `svn.ai.historyCount`), and a failed generation offers a retry button.
+
+### Bug Fixes
+
+* **`Svn.exec` could reject with a spawn error instead of reporting cancellation** — When a process was killed by an abort, the `error` event could win the race against `exit` and reject with an unrelated spawn error before the cancellation was detected. The abort path now decides the outcome, and a local `cancelled` flag keeps the result independent of listener-disposal timing.
+* **Post-operation hooks no longer report a successful operation as failed** — A failing postCommit hook threw after the commit had already landed on the server, so the UI said "commit failed" and invited a duplicate commit. Post-hook failures are now surfaced as warnings; only pre hooks gate the operation, as documented.
+* **Stored-account rotation never rotated** — The retry loop always picked the newest stored account, so a wrong password there made every retry pointless. Retries now walk all stored accounts newest-first.
+* **AI diff input mojibake for GBK sources** — The diff bytes were decoded as hard UTF-8, so Chinese comments in GBK files reached the language model garbled. The diff is now split into per-file sections on the raw bytes and each section is decoded with its own detected encoding.
+* **Hooks ran once per file even when the command was file-agnostic** — A hook using only `$(files)` ran 100 times for a 100-file commit. Commands referencing per-file variables (`$(file)`, `$(fileName)`, …) still run per file; everything else runs once per operation.
+* **Credential storage** — Saving credentials no longer stacks duplicates of one account, the store is capped at 20 entries, and a corrupted secret is treated as "no credentials" instead of breaking the whole auth retry chain.
+* **Localized svn error messages were mojibake** — `stderr` is now decoded with the detected process encoding in both `exec` and `execBuffer` (detecting stderr itself when stdout is empty, e.g. a pure auth-failure run), instead of hard UTF-8.
+* **`execBuffer` improvements** — It now returns the process exit code (`patchBuffer` checks it, so an empty diff can no longer be confused with a failed diff) and supports `AbortSignal` cancellation with the same `ECANCELLED` contract as `exec`.
+* **`svn.ai.model` accepts both documented shapes** — The exact `model.id` stored by `SVN: Select AI Model` and the `vendor/family` form (`copilot/gpt-4o`) both match now; previously a hand-configured vendor/family silently matched nothing.
+* **Inline blame could show pre-save data after a save** — A blame fetch already in flight when the file was saved wrote its stale result into the cache. A per-file generation counter now discards stale results and re-fetches.
+* **Repository watcher used `Uri.parse` on bare file names** — It now builds a proper file URI.
+
+### Internal
+
+* The log table's page script moved out of `logTableHtml.ts` into `media/log-table.js` (loaded and inlined with one CSP nonce), so it is an ordinary file the editor and linter can check.
+* Status classification extracted into `src/statusClassification.ts`; commit path collection unified in `src/helpers/commitPaths.ts`.
+* Test host and packaged-extension paths are found by layout instead of version-baked constants.
+
 ## 2.24.0 (2026-12-14)
 
 ### Features

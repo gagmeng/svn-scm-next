@@ -1,4 +1,5 @@
-import { SourceControlResourceState, window } from "vscode";
+import * as path from "path";
+import { l10n, SourceControlResourceState, window } from "vscode";
 import { exists, lstat, unlink } from "../fs";
 import { deleteDirectory } from "../util";
 import { Command } from "./command";
@@ -14,13 +15,16 @@ export class DeleteUnversioned extends Command {
       return;
     }
     const uris = selection.map(resource => resource.resourceUri);
+    const yes = l10n.t("Yes");
     const answer = await window.showWarningMessage(
-      "Would you like to delete selected files?",
+      l10n.t("Would you like to delete selected files?"),
       { modal: true },
-      "Yes",
-      "No"
+      yes,
+      l10n.t("No")
     );
-    if (answer === "Yes") {
+    if (answer === yes) {
+      const failures: string[] = [];
+
       for (const uri of uris) {
         const fsPath = uri.fsPath;
 
@@ -36,9 +40,28 @@ export class DeleteUnversioned extends Command {
           } else {
             await unlink(fsPath);
           }
-        } catch {
-          // TODO(cjohnston) Show meaningful error to user
+        } catch (error) {
+          // 文件被其他进程占用（Windows 上很常见）时，静默失败会让用户以为
+          // 已经删掉。收集起来一次报告，逐条记录原因。
+          failures.push(
+            `${path.basename(fsPath)}: ${error instanceof Error ? error.message : String(error)}`
+          );
+          console.error(
+            "SVN: failed to delete unversioned file",
+            fsPath,
+            error
+          );
         }
+      }
+
+      if (failures.length > 0) {
+        window.showErrorMessage(
+          l10n.t(
+            "Could not delete {0} file(s): {1}",
+            failures.length,
+            failures.join("; ")
+          )
+        );
       }
     }
   }

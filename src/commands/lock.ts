@@ -1,4 +1,4 @@
-import { Uri, window } from "vscode";
+import { Uri, window, l10n } from "vscode";
 import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
@@ -19,12 +19,14 @@ export class Lock extends Command {
     }
 
     if (!uri) {
-      window.showErrorMessage("No file is currently open");
+      window.showErrorMessage(l10n.t("No file is currently open"));
       return;
     }
 
     if (uri.scheme !== "file") {
-      window.showErrorMessage("Can only lock files from the file system");
+      window.showErrorMessage(
+        l10n.t("Can only lock files from the file system")
+      );
       return;
     }
 
@@ -37,7 +39,7 @@ export class Lock extends Command {
 
       try {
         await repository.lock([path]);
-        window.showInformationMessage(`Successfully locked ${path}`);
+        window.showInformationMessage(l10n.t("Successfully locked {0}", path));
       } catch (error) {
         await handleSvnError(error, "lock");
       }

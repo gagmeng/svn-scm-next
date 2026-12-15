@@ -23,7 +23,9 @@ export const svnErrorCodes: { [key: string]: string } = {
   NotShareCommonAncestry: "E195012",
   WorkingCopyIsTooOld: "E155036",
   /** Not an SVN error: the client process was killed after `options.timeout`. */
-  TimedOut: "ETIMEDOUT"
+  TimedOut: "ETIMEDOUT",
+  /** Not an SVN error: the caller aborted through `options.signal`. */
+  Cancelled: "ECANCELLED"
 };
 
 function getSvnErrorCode(stderr: string): string | undefined {
@@ -195,8 +197,17 @@ export class Svn {
     };
 
     const signal = options.signal;
+    // 记录“是我们杀的”：进程被杀后 `signal.aborted` 通常仍为真，但监听器
+    // 在 await 结束后就被 dispose 了，先落一个局部标志，让下面的结果判断
+    // 不依赖调用时序。
+    let cancelled = false;
     if (signal) {
-      const abort = () => process.kill();
+      const abort = () => {
+        cancelled = true;
+        // 与超时同一条路：Windows 上 `cmd /c` 直接 kill 只杀掉外层，
+        // 真正的 svn 子进程会留下来继续占着工作副本的锁。
+        killProcess(process);
+      };
 
       if (signal.aborted) {
         abort();
@@ -235,9 +246,20 @@ export class Svn {
     };
     disposables.push(toDisposable(clearTimeoutHandle));
 
-    const [exitCode, stdout, stderr] = await Promise.all<any>([
+    // When the process is killed because we aborted, the `error` event can win
+    // the race against `exit`; let `exit` resolve in that case so the abort
+    // path below decides the outcome instead of an unrelated spawn error.
+    const aborted = () => cancelled || signal?.aborted === true;
+
+    const [exitCode, stdout, stderrBuf] = await Promise.all<any>([
       new Promise<number>((resolve, reject) => {
-        once(process, "error", reject);
+        once(process, "error", (error: Error) => {
+          if (aborted()) {
+            resolve(-1);
+          } else {
+            reject(error);
+          }
+        });
         once(process, "exit", resolve);
       }),
       new Promise<Buffer>(resolve => {
@@ -253,11 +275,14 @@ export class Svn {
           resolve(Buffer.concat(buffers))
         );
       }),
-      new Promise<string>(resolve => {
+      // Keep stderr as raw bytes here: it is decoded below with the same
+      // encoding as stdout. Decoding early as UTF-8 mangled the localized
+      // error messages a GBK-locale svn.exe prints on Chinese Windows.
+      new Promise<Buffer>(resolve => {
         const buffers: Buffer[] = [];
         on(process.stderr as Readable, "data", (b: Buffer) => buffers.push(b));
         once(process.stderr as Readable, "close", () =>
-          resolve(Buffer.concat(buffers).toString())
+          resolve(Buffer.concat(buffers))
         );
       })
     ]);
@@ -269,6 +294,18 @@ export class Svn {
       throw new SvnError({
         message: `svn ${svnCommand} timed out after ${timeoutMs}ms`,
         svnErrorCode: svnErrorCodes.TimedOut
+      });
+    }
+
+    // An abort kills the process, so it exits non-zero; without this check the
+    // caller would see it as an ordinary SVN failure and show an error for
+    // what the user asked for. `signal.aborted` is checked rather than the exit
+    // code because svn may also fail on its own at the moment it is killed.
+    if (aborted()) {
+      throw new SvnError({
+        message: `svn ${svnCommand} was cancelled`,
+        svnErrorCode: svnErrorCodes.Cancelled,
+        svnCommand
       });
     }
 
@@ -289,6 +326,18 @@ export class Svn {
     }
 
     const decodedStdout = iconv.decode(stdout, encoding);
+    // stderr shares the process locale with stdout; decode it the same way.
+    // When stdout is empty (a pure error run: auth failure, lock conflict…)
+    // there is nothing to detect from, so fall back to detecting stderr
+    // itself — otherwise GBK error text on Chinese Windows stays mojibake.
+    let stderrEncoding = encoding;
+    if (stdout.length === 0 && stderrBuf.length > 0) {
+      const detected = encodeUtil.detectEncoding(stderrBuf);
+      if (detected && iconv.encodingExists(detected)) {
+        stderrEncoding = detected;
+      }
+    }
+    const stderr = iconv.decode(stderrBuf, stderrEncoding);
 
     if (options.log !== false && stderr.length > 0) {
       const name = this.lastCwd.split(/[\\\/]+/).pop();
@@ -407,9 +456,36 @@ export class Svn {
       disposables.push(toDisposable(() => ee.removeListener(name, fn)));
     };
 
-    const [exitCode, stdout, stderr] = await Promise.all<any>([
+    // Same cancellation contract as `exec`: aborting kills the process tree
+    // and the caller sees `ECANCELLED` instead of a generic failure.
+    const signal = options.signal;
+    let cancelled = false;
+    if (signal) {
+      const abort = () => {
+        cancelled = true;
+        killProcess(process);
+      };
+
+      if (signal.aborted) {
+        abort();
+      } else {
+        signal.addEventListener("abort", abort, { once: true });
+        disposables.push(
+          toDisposable(() => signal.removeEventListener("abort", abort))
+        );
+      }
+    }
+    const aborted = () => cancelled || signal?.aborted === true;
+
+    const [exitCode, stdout, stderrBuf] = await Promise.all<any>([
       new Promise<number>((resolve, reject) => {
-        once(process, "error", reject);
+        once(process, "error", (error: Error) => {
+          if (aborted()) {
+            resolve(-1);
+          } else {
+            reject(error);
+          }
+        });
         once(process, "exit", resolve);
       }),
       new Promise<Buffer>(resolve => {
@@ -419,11 +495,11 @@ export class Svn {
           resolve(Buffer.concat(buffers))
         );
       }),
-      new Promise<string>(resolve => {
+      new Promise<Buffer>(resolve => {
         const buffers: Buffer[] = [];
         on(process.stderr as Readable, "data", (b: Buffer) => buffers.push(b));
         once(process.stderr as Readable, "close", () =>
-          resolve(Buffer.concat(buffers).toString())
+          resolve(Buffer.concat(buffers))
         );
       })
     ]);
@@ -437,6 +513,21 @@ export class Svn {
         svnErrorCode: svnErrorCodes.TimedOut
       });
     }
+
+    if (aborted()) {
+      throw new SvnError({
+        message: `svn ${args[0]} was cancelled`,
+        svnErrorCode: svnErrorCodes.Cancelled,
+        svnCommand: args[0]
+      });
+    }
+
+    // stderr is text in the process locale even though stdout stays raw here.
+    let stderrEncoding = encodeUtil.detectEncoding(stderrBuf) || "utf8";
+    if (!iconv.encodingExists(stderrEncoding)) {
+      stderrEncoding = "utf8";
+    }
+    const stderr = iconv.decode(stderrBuf, stderrEncoding);
 
     if (options.log !== false && stderr.length > 0) {
       const name = this.lastCwd.split(/[\\\/]+/).pop();

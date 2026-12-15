@@ -1,5 +1,5 @@
 import * as assert from "assert";
-import { commands, Disposable, EventEmitter } from "vscode";
+import { commands, Disposable, EventEmitter, extensions } from "vscode";
 import {
   LogTableController,
   ITableState
@@ -51,6 +51,12 @@ class FakeProvider {
   /** A commit lands in the repository after the source was cached. */
   commit(key: string, e: ISvnLogEntry) {
     this.server.get(key)?.unshift(e);
+  }
+
+  /** 记下表格当前选中的源，供“移除日志源”命令断言。 */
+  public reportedActiveKey: string | undefined;
+  noteActiveSource(key: string | undefined) {
+    this.reportedActiveKey = key;
   }
 
   getSources(): ILogSourceInfo[] {
@@ -187,6 +193,66 @@ suite("Log table substrate", () => {
       const state = posted.at(-1) as ITableState;
       assert.equal(state.activeKey, "svn://two");
       assert.equal(state.entries[0].revision, "2");
+      controller.dispose();
+    });
+
+    test("同号版本切换来源、执行 Diff 及移除当前来源时不串用路径", async () => {
+      const provider = new FakeProvider();
+      const other = entry("42");
+      other.paths = [{ _: "/other/b.txt", action: "A", kind: "file" }];
+      provider.addSource("A", [entry("42")], true);
+      provider.addSource("B", [other], true);
+      const { controller, posted } = controllerFor(provider);
+      const original = commands.executeCommand;
+      const calls: unknown[] = [];
+      try {
+        await controller.handleMessage({ command: "ready" });
+        await controller.handleMessage({ command: "selectSource", key: "B" });
+        assert.deepStrictEqual(posted.at(-1)?.paths["42"], [
+          { path: "/other/b.txt", action: "A" }
+        ]);
+        (commands as any).executeCommand = (cmd: string, node: any) => {
+          calls.push([cmd, node.parent.parent.data.toString(), node.data._]);
+        };
+        for (const key of ["A", "B"]) {
+          await controller.handleMessage({
+            command: "runCommand",
+            key,
+            action: "openDiff",
+            args: { revision: "42", path: "/other/b.txt" }
+          });
+        }
+        assert.deepStrictEqual(calls, [
+          ["svn.repolog.openDiff", "B", "/other/b.txt"]
+        ]);
+        await controller.handleMessage({ command: "selectSource", key: "A" });
+        assert.equal(posted.at(-1)?.paths["42"][0].path, "/trunk/a.txt");
+        provider.sources.shift();
+        provider.onDidChangeLogDataEmitter.fire(undefined);
+        assert.equal(posted.at(-1)?.paths["42"][0].path, "/other/b.txt");
+      } finally {
+        (commands as any).executeCommand = original;
+        controller.dispose();
+      }
+    });
+
+    test("切换到已有数据的仓库后，旧请求失败不影响当前视图", async () => {
+      const provider = new FakeProvider();
+      provider.addSource("one", [entry("7")]);
+      provider.addSource("two", [entry("7")], true);
+      let fail!: (e: Error) => void;
+      provider.reload = () =>
+        new Promise<void>((_, reject) => {
+          fail = reject;
+        });
+      const { controller, posted } = controllerFor(provider);
+      const old = controller.handleMessage({ command: "ready" });
+      await controller.handleMessage({ command: "selectSource", key: "two" });
+      fail(new Error("offline"));
+      await old;
+      assert.equal(posted.at(-1)?.loading, false);
+      assert.equal(posted.at(-1)?.error, undefined);
+      assert.equal(posted.at(-1)?.activeKey, "two");
       controller.dispose();
     });
 
@@ -327,6 +393,25 @@ suite("Log table substrate", () => {
       });
       controller.dispose();
     });
+
+    test("切换源时把当前源报告给 provider，供无参命令使用", async () => {
+      // 命令面板里的“移除日志源”不带行参数，只能依赖视图报告它在看哪个源。
+      const provider = new FakeProvider();
+      provider.addSource("one", [entry("1")], true);
+      provider.addSource("two", [entry("2")], true);
+
+      const { controller } = controllerFor(provider);
+      await controller.handleMessage({ command: "ready" });
+      assert.equal(provider.reportedActiveKey, "one");
+
+      await controller.handleMessage({ command: "selectSource", key: "two" });
+      assert.equal(
+        provider.reportedActiveKey,
+        "two",
+        "the palette command acts on the source the view is showing"
+      );
+      controller.dispose();
+    });
   });
 
   suite("LogTableView", () => {
@@ -343,6 +428,8 @@ suite("Log table substrate", () => {
       const view = {
         webview: {
           options: {},
+          cspSource: "vscode-resource:",
+          asWebviewUri: (file: unknown) => file,
           html: "",
           async postMessage(message: unknown) {
             messages.push(message);
@@ -379,6 +466,7 @@ suite("Log table substrate", () => {
     }
 
     test("registers itself for the contributed view id", async () => {
+      await extensions.getExtension("gagmeng.svn-scm-next")!.activate();
       const provider = new FakeProvider();
       provider.addSource("svn://one", [entry("1")], true);
 

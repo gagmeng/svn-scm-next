@@ -7,6 +7,7 @@ import {
   window
 } from "vscode";
 import { dispose } from "../util";
+import { stylesheet } from "../webview";
 import { getLogTableStrings, renderLogTableHtml } from "./logTableHtml";
 import {
   IRowArgs,
@@ -97,12 +98,6 @@ export class LogTableView implements WebviewViewProvider, Disposable {
       this.post(state)
     );
 
-    view.webview.html = renderLogTableHtml({
-      nonce: crypto.randomBytes(16).toString("hex"),
-      cspSource: view.webview.cspSource,
-      strings: getLogTableStrings()
-    });
-
     this.documentDisposables.push(
       view.webview.onDidReceiveMessage(message =>
         this.controller?.handleMessage(message)
@@ -115,6 +110,13 @@ export class LogTableView implements WebviewViewProvider, Disposable {
         this.controller = undefined;
       })
     );
+    view.webview.html = renderLogTableHtml({
+      nonce: crypto.randomBytes(16).toString("hex"),
+      cspSource: view.webview.cspSource,
+      styleUri: stylesheet(view.webview, "log-table"),
+      sidebar: true,
+      strings: getLogTableStrings()
+    });
   }
 
   /**

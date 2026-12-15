@@ -22,7 +22,8 @@ export interface IRemoteRepository {
     rto: string,
     limit: number,
     target?: string | Uri,
-    search?: string
+    search?: string,
+    signal?: AbortSignal
   ): Promise<ISvnLogEntry[]>;
 
   /** Revision where `target` last changed at or before `revision`. */
@@ -32,6 +33,15 @@ export interface IRemoteRepository {
   ): Promise<string | undefined>;
 
   show(filePath: string | Uri, revision?: string): Promise<string>;
+
+  /**
+   * The unified patch between two revisions (`svn diff -r FROM:TO`).
+   *
+   * The log window's "compare selected revisions" shows this: one patch for
+   * everything the range changed, which is what a `svn cat` pair cannot do —
+   * that only covers a single file.
+   */
+  diffRange(from: string, to: string, target?: string | Uri): Promise<string>;
 }
 
 export class RemoteRepository implements IRemoteRepository {
@@ -62,9 +72,10 @@ export class RemoteRepository implements IRemoteRepository {
     rto: string,
     limit: number,
     target?: string | Uri,
-    search?: string
+    search?: string,
+    signal?: AbortSignal
   ): Promise<ISvnLogEntry[]> {
-    return this.repo.log(rfrom, rto, limit, target, search);
+    return this.repo.log(rfrom, rto, limit, target, search, signal);
   }
 
   public async lastChangedRevision(
@@ -79,5 +90,13 @@ export class RemoteRepository implements IRemoteRepository {
     revision?: string
   ): Promise<string> {
     return this.repo.show(filePath, revision);
+  }
+
+  public async diffRange(
+    from: string,
+    to: string,
+    target?: string | Uri
+  ): Promise<string> {
+    return this.repo.diffRange(from, to, target);
   }
 }

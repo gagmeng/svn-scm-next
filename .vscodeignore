@@ -23,6 +23,8 @@ test/**
 tsconfig.json
 tslint.json
 vsc-extension-quickstart.md
+AGENTS.md
+docs/**
 .dependabot/**
 images/docs/**
 bin

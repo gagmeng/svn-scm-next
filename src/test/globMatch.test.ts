@@ -20,4 +20,38 @@ suite("Glob match testing", () => {
       false
     );
   });
+
+  test("The same globs answer the same with different options", () => {
+    // 编译缓存按「模式 + 选项」为键：同一组模式在 `dot` 与 `matchBase`
+    // 不同时不能复用同一个匹配器。
+    const patterns = ["**/*"];
+
+    assert.strictEqual(
+      matchAll(".cache/file", patterns, { dot: true }),
+      true,
+      "dot: true lets the wildcard cover a dot-directory"
+    );
+    assert.strictEqual(
+      matchAll(".cache/file", patterns),
+      false,
+      "without dot, a leading-dot directory is not matched"
+    );
+
+    const basePatterns = ["*.tmp"];
+    assert.strictEqual(
+      matchAll("a/b/file.tmp", basePatterns, { matchBase: true }),
+      true
+    );
+    assert.strictEqual(
+      matchAll("a/b/file.tmp", basePatterns),
+      false,
+      "matchBase must not leak from the earlier call"
+    );
+  });
+
+  test("Exclusions still apply after inclusions", () => {
+    const patterns = ["**/build/**", "!**/build/keep/**"];
+    assert.strictEqual(matchAll("build/out.js", patterns), true);
+    assert.strictEqual(matchAll("build/keep/out.js", patterns), false);
+  });
 });

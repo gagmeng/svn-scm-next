@@ -1,5 +1,5 @@
 import { posix as path } from "path";
-import { commands, Uri, window } from "vscode";
+import { commands, Uri, window, l10n } from "vscode";
 import { Resource } from "../resource";
 import { Command } from "./command";
 
@@ -30,7 +30,7 @@ export class OpenHeadFile extends Command {
     const basename = path.basename(resource.resourceUri.path);
     if (!HEAD) {
       window.showWarningMessage(
-        `"HEAD version of '${basename}' is not available."`
+        l10n.t("HEAD version of '{0}' is not available.", basename)
       );
       return;
     }

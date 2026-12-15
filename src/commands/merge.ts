@@ -1,4 +1,4 @@
-import { commands, window } from "vscode";
+import { commands, window, l10n } from "vscode";
 import { IBranchItem } from "../common/types";
 import { isTrunk, selectBranch } from "../helpers/branch";
 import { Repository } from "../repository";
@@ -37,7 +37,7 @@ export class Merge extends Command {
 
       if (stderr.includes("try updating first")) {
         const answer = await window.showErrorMessage(
-          "Seems like you need to update first prior to merging. " +
+          l10n.t("Seems like you need to update first prior to merging. ") +
             "Would you like to update now and try merging again?",
           "Yes",
           "No"

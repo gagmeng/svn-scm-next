@@ -84,36 +84,54 @@ export class Checkout extends Command {
 
     const opt: ICpOptions = {};
 
-    while (true) {
-      attempt++;
-      try {
-        await window.withProgress(progressOptions, async () => {
-          const sourceControlManager = (await commands.executeCommand(
-            "svn.getSourceControlManager",
-            ""
-          )) as SourceControlManager;
-          const args = ["checkout", url, repositoryPath];
-          await sourceControlManager.svn.exec(parentPath, args, opt);
-        });
-        break;
-      } catch (err: unknown) {
-        const svnErr = err as any;
-        if (
-          svnErr.svnErrorCode === svnErrorCodes.AuthorizationFailed &&
-          attempt <= 3
-        ) {
-          const auth = (await commands.executeCommand(
-            "svn.promptAuth",
-            opt.username
-          )) as IAuth;
-          if (auth) {
-            opt.username = auth.username;
-            opt.password = auth.password;
-            continue;
+    try {
+      while (true) {
+        attempt++;
+        try {
+          await window.withProgress(
+            progressOptions,
+            async (_progress, token) => {
+              // The progress notification shows a cancel button; wire it to
+              // the spawned process or clicking it did nothing at all.
+              const controller = new AbortController();
+              token.onCancellationRequested(() => controller.abort());
+              opt.signal = controller.signal;
+
+              const sourceControlManager = (await commands.executeCommand(
+                "svn.getSourceControlManager",
+                ""
+              )) as SourceControlManager;
+              const args = ["checkout", url, repositoryPath];
+              await sourceControlManager.svn.exec(parentPath, args, opt);
+            }
+          );
+          break;
+        } catch (err: unknown) {
+          const svnErr = err as any;
+          if (
+            svnErr.svnErrorCode === svnErrorCodes.AuthorizationFailed &&
+            attempt <= 3
+          ) {
+            const auth = (await commands.executeCommand(
+              "svn.promptAuth",
+              opt.username
+            )) as IAuth;
+            if (auth) {
+              opt.username = auth.username;
+              opt.password = auth.password;
+              continue;
+            }
           }
+          throw err;
         }
-        throw err;
       }
+    } catch (err: unknown) {
+      if ((err as any)?.svnErrorCode === svnErrorCodes.Cancelled) {
+        // Cancelled by the user; a partial checkout directory may remain and
+        // is the user's to keep or delete.
+        return;
+      }
+      throw err;
     }
 
     const choices = [];

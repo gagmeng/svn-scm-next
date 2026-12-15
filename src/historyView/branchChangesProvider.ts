@@ -1,14 +1,16 @@
+import * as path from "path";
 import {
   TreeDataProvider,
   Disposable,
   TreeItem,
   commands,
+  l10n,
   EventEmitter,
   window
 } from "vscode";
 import { SourceControlManager } from "../source_control_manager";
 import { ISvnPathChange, Status } from "../common/types";
-import { openDiff, getIconObject, openFileRemote } from "./common";
+import { openDiff, changeIcon, openFileRemote } from "./common";
 import { dispose } from "../util";
 
 export class BranchChangesProvider
@@ -42,25 +44,16 @@ export class BranchChangesProvider
   }
 
   getTreeItem(element: ISvnPathChange): TreeItem | Thenable<TreeItem> {
-    let iconName: string = "";
-    if (element.item === Status.ADDED) {
-      iconName = "status-added";
-    } else if (element.item === Status.DELETED) {
-      iconName = "status-deleted";
-    } else if (element.item === Status.MODIFIED) {
-      iconName = "status-modified";
-    }
-
-    const iconPath = getIconObject(iconName);
-
+    const file = element.localPath.fsPath;
     return {
-      label: element.localPath.fsPath,
+      label: path.basename(file),
+      description: path.dirname(file),
       command: {
         command: "svn.branchchanges.openDiff",
-        title: "Open diff",
+        title: l10n.t("Show changes"),
         arguments: [element]
       },
-      iconPath,
+      iconPath: changeIcon(element.item),
       tooltip: `${element.oldPath.fsPath.replace(element.repo.fsPath, "")}@r${
         element.oldRevision
       } → ${element.newPath.fsPath.replace(element.repo.fsPath, "")}@r${

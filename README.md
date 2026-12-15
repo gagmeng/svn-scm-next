@@ -21,7 +21,9 @@ Each hook entry has:
 - **`hook`** — Timing + command name, e.g., `preAdd`, `postAdd`, `preRemove`, `postRemove`, `preCommit`, `postCommit`, `preRevert`, `postRevert`, `preUpdate`, `postUpdate`
 - **`command`** — The shell command to execute. Supports variable substitution.
 
-**Abort behavior:** A `preCommit` hook that exits with a non-zero code will **cancel the commit** and show the hook output as an error. All other hooks log failures but do not interrupt the operation.
+**Abort behavior:** Any `pre*` hook (`preCommit`, `preAdd`, `preRemove`, `preRevert`, `preUpdate`) that exits with a non-zero code **cancels the operation** and shows the hook output as an error. `post*` hooks run after the operation already succeeded, so their failures are demoted to a warning notification plus output-channel log — they never make a successful operation look failed.
+
+**Run frequency:** A hook command referencing per-file variables (`$(file)`, `$(fileName)`, `$(fileBaseName)`, `$(fileExt)`, `$(fileDir)`) runs **once per file**. A command using only `$(files)`/`$(cwd)`/`$(svn)` — or no variables at all — is identical for every file, so it runs **once per operation**, no matter how many files are involved.
 
 **Supported Variables:**
 
@@ -63,12 +65,14 @@ Generate commit messages using AI (GitHub Copilot or other VS Code Language Mode
 | Setting | Description |
 |---|---|
 | `svn.ai.enabled` | Enable/disable AI commit message generation (default: `true`) |
-| `svn.ai.model` | Specify model in `vendor/family` format (e.g., `copilot/gpt-4o`). Leave empty for auto-select. |
-| `svn.ai.prompt` | Custom prompt template. Use `{diff}` for diff content and `{language}` for VS Code locale. |
+| `svn.ai.model` | Model selection, either the exact model `id` written by `SVN: Select AI Model` or the `vendor/family` form (e.g., `copilot/gpt-4o`). Leave empty for auto-select. |
+| `svn.ai.prompt` | Custom prompt template. Use `{diff}` for diff content, `{language}` for VS Code locale and optionally `{history}` for the style-examples section. |
+| `svn.ai.useHistoryStyle` | Feed recent commit messages into the prompt so the generated message matches the repository's writing style (default: `true`) |
+| `svn.ai.historyCount` | How many recent commit messages are used as style examples (default: `10`, `0` disables) |
 
 **Commands:**
 
-- `SVN: Generate Commit Message (AI)` — Generate and fill commit message
+- `SVN: Generate Commit Message (AI)` — Generate and fill commit message. On failure a Retry button regenerates; re-running the command regenerates a message you are not happy with.
 - `SVN: Select AI Model` — Choose which language model to use
 
 ### 5. Staging Area (Virtual Changelist)
@@ -183,6 +187,56 @@ Backup or migrate your SVN extension settings.
 
 - `SVN: Export SVN Settings` — Save all `svn.*` settings to a JSON file
 - `SVN: Import SVN Settings` — Load settings from a JSON file
+
+### 18. Apply Patch
+
+Close the patch round-trip: patches created with `SVN: Create Patch` can be applied back onto the working copy.
+
+**Commands:**
+
+- `SVN: Apply Patch…` — Pick a `.patch`/`.diff` file and apply it with `svn patch` (cancellable)
+
+### 19. Advanced Log Search
+
+Combine author, message keyword and date range in one log query — the TortoiseSVN-style log filter.
+
+**Commands:**
+
+- `SVN: Search Log (Advanced)…` — Wizard for author / keyword / date-range; results stream into the log window (cancellable)
+
+### 20. Credential Management
+
+Inspect and prune the accounts stored in VS Code SecretStorage for each repository.
+
+**Commands:**
+
+- `SVN: Manage Credentials` — List stored accounts, remove individual ones or clear all
+
+### 21. Lock Management
+
+See who holds the SVN file lock on the current file (owner, date, comment) and act on it.
+
+**Commands:**
+
+- `SVN: Manage Locks…` — Lock / steal (`lock --force`) / unlock / break (`unlock --force`) with lock-owner info
+- `SVN: Unlock` — Plain unlock for the active file
+
+### 22. Property Editing (svn:ignore / svn:externals)
+
+Edit versioned properties directly instead of hand-running `svn propset`.
+
+**Commands:**
+
+- `SVN: Edit svn:ignore…` — Multi-pick patterns to remove, add new ones; empty list deletes the property
+- `SVN: Edit svn:externals…` — Same workflow for externals (`local-path URL` entries)
+
+### 23. Inline Blame (Current Line)
+
+GitLens-style blame at the end of the line the cursor is on, inside ordinary file editors — no separate blame tab needed. Blame data is fetched lazily per file, cached, and refreshed on save.
+
+| Setting | Description |
+|---|---|
+| `svn.inlineBlame.enabled` | Show inline blame at the end of the current line (default: `true`) |
 
 ---
 

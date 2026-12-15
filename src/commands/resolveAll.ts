@@ -1,4 +1,4 @@
-import { window } from "vscode";
+import { window, l10n } from "vscode";
 import { getConflictPickOptions } from "../conflictItems";
 import { Repository } from "../repository";
 import { handleSvnError } from "../svnErrorHandler";
@@ -13,7 +13,7 @@ export class ResolveAll extends Command {
     const conflicts = repository.conflicts.resourceStates;
 
     if (!conflicts.length) {
-      window.showInformationMessage("No Conflicts");
+      window.showInformationMessage(l10n.t("No Conflicts"));
     }
 
     for (const conflict of conflicts) {

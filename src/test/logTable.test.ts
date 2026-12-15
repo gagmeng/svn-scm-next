@@ -1,8 +1,14 @@
+import { readFileSync } from "fs";
+import * as path from "path";
 import * as assert from "assert";
 import {
   getLogTableStrings,
   renderLogTableHtml
 } from "../historyView/logTableHtml";
+import {
+  logTableScript,
+  logTableScriptPath
+} from "../historyView/logTableScript";
 
 /**
  * The table view splits into three parts: a pure HTML renderer (here), a
@@ -19,6 +25,7 @@ suite("Log table view", () => {
   function render(): string {
     return renderLogTableHtml({
       nonce: "nonce123",
+      styleUri: "vscode-resource:/log-table.css",
       cspSource: "vscode-resource:",
       strings
     });
@@ -30,16 +37,16 @@ suite("Log table view", () => {
     assert.ok(html.startsWith("<!DOCTYPE html>"));
     assert.ok(html.trim().endsWith("</html>"));
 
-    // One inline style block and one inline script, both nonce-gated: the CSP
-    // allows nothing else, so a missing nonce is a blank view.
     const scriptTags = html.match(/<script[^>]*>/g) ?? [];
     assert.equal(scriptTags.length, 1);
-    assert.match(scriptTags[0] as string, /nonce="nonce123"/);
-
-    const styleTags = html.match(/<style[^>]*>/g) ?? [];
-    assert.equal(styleTags.length, 1);
-    assert.match(styleTags[0] as string, /nonce="nonce123"/);
-
+    assert.ok(scriptTags[0]?.includes('nonce="nonce123"'));
+    assert.ok(
+      html.includes(
+        '<link rel="stylesheet" href="vscode-resource:/log-table.css">'
+      )
+    );
+    assert.ok(!html.includes("<style"));
+    assert.ok(!html.includes("unsafe-inline"));
     assert.match(
       html,
       /Content-Security-Policy[^>]*script-src 'nonce-nonce123'/
@@ -79,33 +86,19 @@ suite("Log table view", () => {
   });
 
   test("sizes columns from their content, capped per column", () => {
-    const html = render();
-
-    // Auto layout, so the message column is sized by its content rather than
-    // by a guessed fixed width.
-    assert.match(html, /table-layout:\s*auto/);
-
-    // The message wraps at the width of its column, not at a fixed cap: a
-    // 70ch cap left a message wrapped mid-column with a dead stretch of blank
-    // space beside it, because the column itself was wider than the cap. So
-    // the message block has no max-width, and the cell is the one that sizes.
-    assert.match(html, /\.clamp-message\s*\{[^}]*white-space:\s*normal/);
-    assert.ok(
-      !/\.clamp-message\s*\{[^}]*max-width/.test(html),
-      "the message block must not cap its own width"
+    const css = readFileSync(
+      path.resolve(__dirname, "../../css/log-table.css"),
+      "utf8"
     );
-
-    // The author is bounded, so one long account name cannot widen its column.
-    assert.match(html, /\.clamp-author\s*\{[^}]*max-width/);
-
-    // The date never wraps — a date broken over five lines is what a blanket
-    // `white-space: normal` produced.
-    assert.match(html, /tbody td\.cell-date\s*\{[^}]*white-space:\s*nowrap/);
-
-    // The author column is content-sized but bounded, so one long account
-    // name cannot take width from the message.
-    assert.match(html, /tbody td\.cell-author\s*\{[^}]*width:\s*1%/);
-    assert.match(html, /\.clamp-author\s*\{[^}]*max-width:\s*24ch/);
+    assert.ok(css.includes("table-layout:auto"));
+    const block = (selector: string) =>
+      css.split(selector + "{")[1]?.split("}")[0] ?? "";
+    assert.ok(block(".clamp-message").includes("overflow-wrap:anywhere"));
+    assert.ok(!block(".clamp-message").includes("max-width"));
+    assert.ok(block(".clamp-author").includes("max-width:24ch"));
+    assert.ok(block("tbody td.cell-date").includes("white-space:nowrap"));
+    assert.ok(block("tbody td.cell-author").includes("width:1%"));
+    assert.ok(css.includes("grid-template-areas"));
   });
 
   test("escapes the strings it interpolates into markup", () => {
@@ -117,6 +110,7 @@ suite("Log table view", () => {
 
     const html = renderLogTableHtml({
       nonce: "n",
+      styleUri: "vscode-resource:/log-table.css",
       cspSource: "csp:",
       strings: hostile
     });
@@ -137,6 +131,7 @@ suite("Log table view", () => {
 
     const html = renderLogTableHtml({
       nonce: "n",
+      styleUri: "vscode-resource:/log-table.css",
       cspSource: "csp:",
       strings: hostile
     });
@@ -199,6 +194,7 @@ suite("Log table view script", () => {
   } {
     const html = renderLogTableHtml({
       nonce: "test-nonce",
+      styleUri: "vscode-resource:/log-table.css",
       cspSource: "vscode-webview-resource:",
       strings: getLogTableStrings()
     });
@@ -228,19 +224,20 @@ suite("Log table view script", () => {
         {
           revision: "12",
           author: "alice",
-          date: "2026-12-10T09:30:00Z",
+          // 中午 UTC：任何常见时区下本地日历日都不变，日期过滤的断言才稳定。
+          date: "2026-12-10T12:00:00Z",
           message: "Fix the widget\nsecond line"
         },
         {
           revision: "11",
           author: "bob",
-          date: "2026-11-02T18:05:00Z",
+          date: "2026-11-02T12:00:00Z",
           message: "Add the widget"
         },
         {
           revision: "9",
           author: "carol",
-          date: "2026-10-01T07:00:00Z",
+          date: "2026-10-01T12:00:00Z",
           message: ""
         }
       ],
@@ -269,6 +266,48 @@ suite("Log table view script", () => {
   function revisions(window: any): string[] {
     return rows(window).map((r: any) => r.dataset.revision);
   }
+
+  test("the page script is one file, with its strings substituted exactly once", () => {
+    // 脚本原先内联在 HTML 模板字符串里，约 1000 行 UI 代码只能当字符串读。
+    // 现在它是一份真正的 media/log-table.js。拆出后有三个风险要守住：
+    // 文件没随扩展打包（页面空白）、占位符漏替换（页面会拿不到任何文案），
+    // 以及渲染结果里出现两份脚本（旧模板没删干净）。
+    assert.ok(
+      path.basename(logTableScriptPath()) === "log-table.js",
+      "the script must come from media/log-table.js"
+    );
+
+    const script = logTableScript(JSON.stringify({ title: "T" }));
+
+    assert.ok(
+      !script.includes("__SVN_LOG_TABLE_STRINGS__"),
+      "the placeholder must be gone"
+    );
+    assert.ok(
+      script.includes('const S = {"title":"T"};'),
+      "the strings must land in the page verbatim"
+    );
+
+    const html = renderLogTableHtml({
+      nonce: "nonce123",
+      styleUri: "vscode-resource:/log-table.css",
+      cspSource: "vscode-resource:",
+      strings
+    });
+    assert.equal(
+      html.split("<script").length - 1,
+      1,
+      "the document must carry exactly one script"
+    );
+    assert.ok(
+      !html.includes("__SVN_LOG_TABLE_STRINGS__"),
+      "and no unresolved placeholder"
+    );
+    assert.ok(
+      html.includes("const S = {"),
+      "the strings reach the page through the renderer"
+    );
+  });
 
   test("posts ready immediately and draws nothing until state arrives", () => {
     const { window, posted } = openDom();
@@ -516,6 +555,116 @@ suite("Log table view script", () => {
     });
   });
 
+  test("Ctrl-clicking one row then another compares the two revisions", async () => {
+    // 日志窗口直接比较两个选中版本：Ctrl/Cmd 点击钉住一端，普通点击另一端
+    // 发出比较请求。范围 diff 用较旧的一端在前，因为 `svn diff -r A:B` 要求。
+    const { window, posted } = openDom();
+    await postState(window, state());
+
+    const clickRow = (revision: string, init: { ctrlKey?: boolean } = {}) =>
+      rows(window)
+        .find((r: any) => r.dataset.revision === revision)
+        .dispatchEvent(
+          new window.MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            ...init
+          })
+        );
+
+    clickRow("11", { ctrlKey: true });
+
+    assert.equal(
+      window.document.querySelectorAll("tr.compare-from").length,
+      1,
+      "the anchor row is marked"
+    );
+    assert.equal(
+      window.document
+        .querySelector("tr.compare-from")
+        .querySelector(".cell-revision").textContent,
+      "r11 ⇄",
+      "the anchor shows the comparison marker"
+    );
+    assert.equal(
+      posted.filter(m => m.command === "runCommand").length,
+      0,
+      "pinning alone starts no diff"
+    );
+
+    // A plain click on the older revision completes the pair; the host gets
+    // the range with the older end first regardless of click order.
+    clickRow("9");
+
+    const compare = posted.filter(m => m.command === "runCommand").at(-1);
+    assert.ok(compare, "no runCommand was posted");
+    assert.equal(compare.action, "compareRevisions");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(compare.args)), {
+      revision: "11",
+      from: "9"
+    });
+    assert.equal(
+      window.document.querySelectorAll("tr.compare-from").length,
+      0,
+      "the anchor clears once the comparison has been asked for"
+    );
+  });
+
+  test("a plain click clears nothing when no row is pinned", async () => {
+    const { window, posted } = openDom();
+    await postState(window, state());
+
+    rows(window)[0].dispatchEvent(
+      new window.MouseEvent("click", { bubbles: true })
+    );
+
+    assert.equal(
+      posted.filter(m => m.command === "runCommand").length,
+      0,
+      "a plain click only selects"
+    );
+    assert.equal(
+      window.document.querySelector("tr.selected").dataset.revision,
+      "12"
+    );
+  });
+
+  test("the anchored row's context menu offers the comparison", async () => {
+    const { window } = openDom();
+    await postState(window, state());
+
+    const row = (revision: string) =>
+      rows(window).find((r: any) => r.dataset.revision === revision);
+
+    row("9").dispatchEvent(
+      new window.MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        ctrlKey: true
+      })
+    );
+    row("12").dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+
+    const labels = Array.from(
+      window.document.querySelectorAll("#menu button")
+    ).map((b: any) => b.textContent);
+    assert.ok(
+      labels.some((l: string) => l.includes("r9")),
+      `the menu should offer the comparison, got: ${labels.join(", ")}`
+    );
+    assert.ok(
+      !labels.some((l: string) => l.includes(strings.updateTo)),
+      "the pair menu replaces the single-row actions"
+    );
+  });
+
   test("a file's context menu uses the same action field", async () => {
     const { window, posted } = openDom();
     await postState(window, state());
@@ -599,6 +748,37 @@ suite("Log table view script", () => {
     function loadsIn(posted: any[]) {
       return posted.filter(m => m.command === "loadMore").length;
     }
+
+    test("翻页失败保留旧记录，禁止自动加载，点击重试只重复失败的操作", async () => {
+      const { window, posted, observers } = openObserved();
+      for (const retryAction of ["refreshSource", "loadMore", "loadAll"]) {
+        await postState(
+          window,
+          state({
+            error: "offline",
+            isComplete: retryAction === "refreshSource",
+            retryAction
+          })
+        );
+        const before = posted.length;
+        assert.equal(revisions(window).length, 3);
+        assert.equal(
+          window.document.querySelector("#loadMoreHint").textContent,
+          "offline"
+        );
+        fire(observers[0]);
+        assert.equal(posted.length, before);
+        const retry = window.document.querySelector("#retry");
+        assert.equal(retry.hidden, false);
+        retry.click();
+        retry.click();
+        assert.equal(posted.length, before + 1);
+        assert.equal(posted.at(-1).command, retryAction);
+      }
+      await postState(window, state());
+      assert.equal(window.document.querySelector("#retry").hidden, true);
+      window.close();
+    });
 
     test("a sentinel near the list's end asks for the next page", async () => {
       const { window, posted, observers } = openObserved();
@@ -755,6 +935,177 @@ suite("Log table view script", () => {
       assert.equal(commits.scrollTop, 0);
     });
 
+    test("an appended page reuses the rows already drawn", async () => {
+      // Rebuilding the body on every page boundary is O(loaded) DOM work and
+      // is what made "Load all" on a large history stall: 40 pages of 500
+      // rebuilt ~410k rows in total. Appending must add one row per new entry
+      // and keep the existing nodes — identity is what proves no rebuild.
+      const { window } = openObserved();
+      await postState(window, state({ isComplete: false }));
+
+      const before = rows(window);
+      assert.equal(before.length, 3);
+      const firstNode = before[0];
+      const lastNode = before.at(-1);
+
+      await postState(
+        window,
+        state({
+          isComplete: false,
+          entries: [
+            ...state().entries,
+            {
+              revision: "8",
+              author: "dave",
+              date: "2026-09-01T00:00:00Z",
+              message: "An older commit"
+            }
+          ]
+        })
+      );
+
+      const after = rows(window);
+      assert.deepStrictEqual(
+        after.map((r: any) => r.dataset.revision),
+        ["12", "11", "9", "8"]
+      );
+      assert.strictEqual(
+        after[0],
+        firstNode,
+        "the first row must be the same node, not a rebuilt copy"
+      );
+      assert.strictEqual(
+        after[2],
+        lastNode,
+        "the previously drawn last row must survive the append"
+      );
+    });
+
+    test("a new source or a filter still rebuilds the body", async () => {
+      const { window } = openObserved();
+      await postState(window, state({ isComplete: false }));
+      const firstNode = rows(window)[0];
+
+      // A filter narrows the list: the shape changed, so the body is rebuilt
+      // and the selection falls back to the first visible row.
+      const filter = window.document.getElementById("filter");
+      filter.value = "widget";
+      filter.dispatchEvent(new window.Event("input", { bubbles: true }));
+      const filtered = rows(window);
+      assert.deepStrictEqual(
+        filtered.map((r: any) => r.dataset.revision),
+        ["12", "11"],
+        "only the messages mentioning the widget remain"
+      );
+      assert.notStrictEqual(
+        filtered[0],
+        firstNode,
+        "a filtered list is a new body, not the old one truncated"
+      );
+
+      filter.value = "";
+      filter.dispatchEvent(new window.Event("input", { bubbles: true }));
+      assert.equal(rows(window).length, 3, "clearing the filter restores all");
+    });
+
+    test("the BASE marker survives an appended page", async () => {
+      // BASE sits between r9 and r8 in the example state (baseRevision 10).
+      const { window } = openObserved();
+      await postState(window, state({ isComplete: false }));
+
+      const markerText = () =>
+        window.document.querySelector(".base-marker")?.textContent;
+      const beforeMarker = markerText();
+      assert.ok(beforeMarker, "the first page draws the BASE marker");
+
+      await postState(
+        window,
+        state({
+          isComplete: false,
+          entries: [
+            ...state().entries,
+            {
+              revision: "8",
+              author: "dave",
+              date: "2026-09-01T00:00:00Z",
+              message: "An older commit"
+            },
+            {
+              revision: "7",
+              author: "dave",
+              date: "2026-08-01T00:00:00Z",
+              message: "Even older"
+            }
+          ]
+        })
+      );
+
+      const markers = window.document.querySelectorAll(".base-marker");
+      assert.equal(markers.length, 1, "exactly one marker after the append");
+      assert.equal(
+        markers[0].textContent,
+        beforeMarker,
+        "the marker follows the appended rows rather than duplicating"
+      );
+      assert.deepStrictEqual(
+        rows(window).map((r: any) => r.dataset.revision),
+        ["12", "11", "9", "8", "7"]
+      );
+      // The marker still sits above the first entry at or below BASE (r9).
+      assert.equal(
+        markers[0].nextElementSibling.dataset.revision,
+        "9",
+        "the marker must stay above the first entry at or below BASE"
+      );
+      assert.equal(markers[0].previousElementSibling.dataset.revision, "11");
+    });
+
+    test("a BASE at the list's end moves up when an older page arrives", async () => {
+      // First page is entirely above BASE (baseRevision 5 < every revision),
+      // so the marker is drawn after the last row. The next page crosses it.
+      const page = (revisions: string[]) =>
+        state({
+          isComplete: false,
+          baseRevision: 5,
+          entries: revisions.map(revision => ({
+            revision,
+            author: "alice",
+            date: "2026-10-01T00:00:00Z",
+            message: "commit " + revision
+          }))
+        });
+
+      const { window } = openObserved();
+      await postState(window, page(["12", "11", "9"]));
+      assert.equal(
+        window.document.querySelectorAll(".base-marker").length,
+        1,
+        "the marker is drawn once"
+      );
+      assert.equal(
+        rows(window)
+          .at(-1)
+          .nextElementSibling?.classList.contains("base-marker"),
+        true,
+        "with every loaded revision above BASE it trails the list"
+      );
+
+      await postState(window, page(["12", "11", "9", "4", "3"]));
+
+      const markers = window.document.querySelectorAll(".base-marker");
+      assert.equal(
+        markers.length,
+        1,
+        "the old trailing marker must be removed, not duplicated"
+      );
+      assert.equal(
+        markers[0].previousElementSibling.dataset.revision,
+        "9",
+        "the marker now separates the entries above BASE from those below"
+      );
+      assert.equal(markers[0].nextElementSibling.dataset.revision, "4");
+    });
+
     test("a filter with no matches says so instead of claiming no log", async () => {
       const { window } = openObserved();
       await postState(window, state());
@@ -766,6 +1117,135 @@ suite("Log table view script", () => {
       const placeholder = window.document.getElementById("commitsPlaceholder");
       assert.equal(placeholder.hidden, false);
       assert.equal(placeholder.textContent, strings.noMatches);
+    });
+
+    test("the filter combines author, path and date conditions", async () => {
+      // 日志按日期范围、作者、路径组合查询：字段条件互相叠加，全部成立
+      // 才显示，且与自由词一起使用。
+      const { window } = openObserved();
+      await postState(window, state());
+
+      const filter = window.document.getElementById("filter");
+      const type = (text: string) => {
+        filter.value = text;
+        filter.dispatchEvent(new window.Event("input", { bubbles: true }));
+      };
+
+      type("author:alice");
+      assert.deepStrictEqual(revisions(window), ["12"]);
+
+      type("author:alice author:bob");
+      assert.deepStrictEqual(revisions(window), [], "two authors never match");
+
+      type("path:widget");
+      assert.deepStrictEqual(
+        revisions(window),
+        ["12", "11"],
+        "the path is looked up in the revision's file list"
+      );
+
+      type("path:widget author:bob");
+      assert.deepStrictEqual(revisions(window), ["11"], "conditions combine");
+
+      // r12 is 2026-12-10, r11 is 2026-11-02, r9 is 2026-10-01 (UTC).
+      type("date:2026-11-02");
+      assert.deepStrictEqual(revisions(window), ["11"], "one exact day");
+
+      type("date:2026-10-01..2026-11-02");
+      assert.deepStrictEqual(
+        revisions(window),
+        ["11", "9"],
+        "an inclusive range"
+      );
+
+      type("date:>=2026-11-01");
+      assert.deepStrictEqual(
+        revisions(window),
+        ["12", "11"],
+        "an open lower bound"
+      );
+
+      type("date:<=2026-10-01");
+      assert.deepStrictEqual(revisions(window), ["9"], "an open upper bound");
+
+      type("date:2026-10-01..2026-11-30 widget");
+      assert.deepStrictEqual(
+        revisions(window),
+        ["11"],
+        "a date range narrows a text search"
+      );
+    });
+
+    test("the toolbar can add and remove a log source", async () => {
+      const { window, posted } = openObserved();
+      await postState(
+        window,
+        state({
+          sources: [
+            { key: "svn://host/repo/trunk", userAdded: false, loaded: 3 },
+            { key: "svn://host/other/trunk", userAdded: true, loaded: 0 }
+          ],
+          activeKey: "svn://host/repo/trunk"
+        })
+      );
+
+      const add = window.document.getElementById("addSource");
+      const remove = window.document.getElementById("removeSource");
+
+      // 自动列出的工作副本源不该能被删除——下一条仓库事件会把它加回来。
+      assert.equal(
+        remove.disabled,
+        true,
+        "an automatic source cannot be removed"
+      );
+
+      add.click();
+      assert.ok(
+        posted.some((m: any) => m.command === "addSource"),
+        "the add button asks the host for its input box"
+      );
+
+      // 切到用户添加的源之后，删除按钮才可用。
+      await postState(
+        window,
+        state({
+          sources: [
+            { key: "svn://host/repo/trunk", userAdded: false, loaded: 3 },
+            { key: "svn://host/other/trunk", userAdded: true, loaded: 0 }
+          ],
+          activeKey: "svn://host/other/trunk"
+        })
+      );
+      assert.equal(remove.disabled, false, "a user-added source is removable");
+
+      remove.click();
+      assert.ok(
+        posted.some(
+          (m: any) =>
+            m.command === "removeSource" && m.key === "svn://host/other/trunk"
+        ),
+        "the remove button names the active source"
+      );
+    });
+
+    test("a malformed condition degrades to a plain word", async () => {
+      const { window } = openObserved();
+      await postState(window, state());
+
+      const filter = window.document.getElementById("filter");
+      filter.value = "date:not-a-date";
+      filter.dispatchEvent(new window.Event("input", { bubbles: true }));
+
+      assert.deepStrictEqual(
+        revisions(window),
+        [],
+        "the unparseable token is searched for literally, matching nothing here"
+      );
+      assert.equal(
+        window.document.getElementById("commitsPlaceholder").textContent,
+        strings.noMatches,
+        "and reads as an ordinary empty result, not an error"
+      );
     });
   });
 });

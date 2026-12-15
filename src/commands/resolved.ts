@@ -1,5 +1,5 @@
 import * as path from "path";
-import { Uri, window } from "vscode";
+import { Uri, window, l10n } from "vscode";
 import { configuration } from "../helpers/configuration";
 import { Command } from "./command";
 
@@ -18,7 +18,7 @@ export class Resolved extends Command {
     if (!autoResolve) {
       const basename = path.basename(uri.fsPath);
       const pick = await window.showWarningMessage(
-        `Mark the conflict as resolved for "${basename}"?`,
+        l10n.t('Mark the conflict as resolved for "{0}"?', basename),
         { modal: true },
         "Yes",
         "No"

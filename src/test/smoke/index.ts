@@ -4,8 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { commands, extensions, Uri } from "vscode";
-
-const EXTENSION_ID = "gagmeng.svn-scm-next";
+import { EXTENSION_ID } from "./host";
 
 /**
  * A smoke test against the *packaged* extension.
@@ -49,7 +48,6 @@ export async function run(): Promise<void> {
   // 2. The commands the two entry points rest on are registered.
   const all = await commands.getCommands(true);
   for (const id of [
-    "svn.repolog.openTable",
     "svn.repolog.viewInEditor",
     "svn.repolog.openTableInEditor"
   ]) {

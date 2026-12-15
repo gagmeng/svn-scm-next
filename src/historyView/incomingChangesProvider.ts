@@ -4,6 +4,7 @@ import {
   Disposable,
   Event,
   EventEmitter,
+  l10n,
   ThemeIcon,
   TreeDataProvider,
   TreeItem,
@@ -14,6 +15,7 @@ import {
 } from "vscode";
 import { SourceControlManager } from "../source_control_manager";
 import { Resource } from "../resource";
+import { changeIcon } from "./common";
 import { dispose } from "../util";
 
 // --- Tree elements ---
@@ -33,19 +35,19 @@ class IncomingChangeItem extends TreeItem {
   constructor(
     uri: Uri,
     type: string,
-    _repo: {
+    repo: {
       workspaceRoot: string;
       pullIncomingChange(path: string): Promise<string>;
     },
     showPath: boolean = false
   ) {
     super(path.basename(uri.fsPath), TreeItemCollapsibleState.None);
-    if (showPath) {
-      this.description = path
-        .dirname(uri.fsPath)
-        .split(/[/\\]+/)
-        .pop();
-    }
+    const relative = path.relative(repo.workspaceRoot, uri.fsPath);
+    if (showPath)
+      this.description =
+        path.dirname(relative) === "." ? undefined : path.dirname(relative);
+    this.tooltip = uri.fsPath;
+    this.iconPath = changeIcon(type);
     this.contextValue = `incomingChange:${type}`;
     this.resourceUri = uri;
     this.command = IncomingChangeItem.createCommand(uri, type);
@@ -56,19 +58,19 @@ class IncomingChangeItem extends TreeItem {
       case "modified":
         return {
           command: "svn.openChangeHead",
-          title: "Open Changes with HEAD",
+          title: l10n.t("Open Changes with HEAD"),
           arguments: [new Resource(uri, type, undefined, "none", true)]
         };
       case "deleted":
         return {
           command: "svn.openFile",
-          title: "Open File",
+          title: l10n.t("Open File"),
           arguments: [uri]
         };
       case "added":
         return {
           command: "svn.openHEADFile",
-          title: "Open File (HEAD)",
+          title: l10n.t("Open File (HEAD)"),
           arguments: [new Resource(uri, type, undefined, "none", true)]
         };
       default:
@@ -101,13 +103,11 @@ export class IncomingChangesProvider
       )
     );
 
-    for (const repo of this.sourceControlManager.openRepositories) {
-      repo.repository.onDidChangeRemoteChangedFile(
-        () => this._onDidChangeTreeData.fire(undefined),
-        null,
-        this.disposables
-      );
-    }
+    this.disposables.push(
+      sourceControlManager.onDidChangeStatusRepository(() => this.refresh()),
+      sourceControlManager.onDidOpenRepository(() => this.refresh()),
+      sourceControlManager.onDidCloseRepository(() => this.refresh())
+    );
   }
 
   private get isTreeView(): boolean {

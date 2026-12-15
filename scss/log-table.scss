@@ -1,0 +1,251 @@
+@use 'workbench';
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  --strip: color-mix(in srgb, var(--fg) 4%, var(--surface));
+  &.sidebar { --surface: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+}
+
+.toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(195px, 0.7fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px var(--inset);
+  border-bottom: 1px solid var(--rule);
+}
+.source-group, .search { display: flex; align-items: center; min-width: 0; gap: 6px; }
+.source-group { max-width: 62ch; }
+.source-group > svg, .search > svg { color: var(--quiet); }
+#source { flex: 1; width: 0; text-overflow: ellipsis; }
+.search { position: relative; }
+.search svg { position: absolute; left: 8px; pointer-events: none; }
+#filter { width: 100%; padding-left: 29px; }
+#status { font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#refresh { padding: 4px; min-width: 27px; }
+.spinning svg { animation: spin 1.1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.split {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+.commits, .files-body { overflow: auto; overscroll-behavior: contain; scroll-padding-top: 32px; }
+.commits { flex: 3 0 0; min-height: 76px; }
+table:focus-visible { outline: none; }
+table:focus-visible tr.selected { outline: 1px solid var(--accent); outline-offset: -1px; }
+.compact { display: none; }
+table { width: 100%; border-spacing: 0; border-collapse: separate; table-layout: auto; }
+thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  font-weight: 500;
+  color: var(--quiet);
+  background: var(--strip);
+  border-bottom: 1px solid var(--rule);
+  white-space: nowrap;
+  padding: 5px 11px;
+  cursor: pointer;
+  user-select: none;
+  &:hover { color: var(--fg); }
+  &[aria-sort]:not([aria-sort='none']) { color: var(--fg); }
+  .arrow {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin: 0 2px 3px 7px;
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    transform: rotate(45deg);
+  }
+  &[aria-sort='ascending'] .arrow { transform: rotate(225deg); margin-bottom: 0; }
+}
+tbody td { padding: 5px 11px; border-bottom: 1px solid var(--hairline); vertical-align: top; }
+th:first-child, td:first-child { padding-inline-start: var(--inset); }
+th:last-child, td:last-child { padding-inline-end: var(--inset); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+tbody td.cell-revision, tbody td.cell-date { width: 1%; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cell-revision { font-family: var(--mono); color: var(--vscode-textLink-foreground, var(--fg)); }
+.cell-date, .cell-author { color: var(--quiet); }
+tbody td.cell-author { width: 1%; }
+tbody td.cell-message { width: 100%; }
+.clamp-message { white-space: normal; overflow-wrap: anywhere; }
+.clamp-author { min-width: 9ch; max-width: 24ch; white-space: normal; overflow-wrap: anywhere; }
+tr.base-marker td {
+  padding-block: 3px;
+  font-size: var(--small);
+  color: var(--quiet);
+  background: var(--strip);
+  border-block: 1px solid var(--rule);
+  cursor: help;
+}
+tr[data-revision], .file-row {
+  cursor: default;
+  &:hover { background: var(--hover); }
+  &.selected {
+    background: var(--vscode-list-inactiveSelectionBackground, var(--hover));
+    color: var(--vscode-list-inactiveSelectionForeground, var(--fg));
+    outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+    outline-offset: -1px;
+    td, .dir, .action { color: inherit; }
+  }
+}
+.commits:focus-within tr.selected, .files-body:focus-within .selected {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+}
+tr.selected td:first-child, .file-row.selected { box-shadow: inset 2px 0 var(--accent); }
+/* The pinned end of a revision comparison. It has to stay visible while the
+   row is also selected, so it uses a dashed inset on the other edge plus the
+   ⇄ in the revision cell rather than another background. */
+tr.compare-from {
+  td:first-child { box-shadow: inset 2px 0 var(--accent), inset 0 0 0 1px var(--accent); }
+  td.cell-revision { font-weight: 600; }
+}
+tr.compare-from .cell-revision { color: var(--vscode-focusBorder, var(--accent)); }
+.files {
+  flex: 2 0 0;
+  min-height: 62px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--rule);
+}
+.split:has(.files[hidden]) .commits { flex: 1; }
+.files-header {
+  flex: none;
+  display: flex;
+  gap: 9px;
+  padding: 6px var(--inset);
+  align-items: center;
+  border-bottom: 1px solid var(--rule);
+  background: var(--strip);
+  font-weight: 600;
+  font-size: var(--small);
+}
+#fileCount { font-variant-numeric: tabular-nums; color: var(--quiet); font-weight: 400; }
+.files-body { flex: 1; scroll-padding-top: 0; }
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 3px var(--inset);
+  min-height: 25px;
+  .action { width: 1.3em; flex: none; text-align: center; font: 600 0.95em var(--mono); }
+  .name { max-width: 72%; }
+  .dir { flex: 1; }
+}
+.action-A { color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--fg))); }
+.action-D { color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg))); }
+.action-M, .action-R { color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, var(--fg))); }
+.footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px var(--inset);
+  min-height: 32px;
+  border-top: 1px solid var(--rule);
+  button { font-size: var(--small); min-height: 24px; padding: 2px 7px; }
+  #loadMore { color: var(--vscode-textLink-foreground); }
+  #loadMoreHint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  &.failed { color: var(--vscode-errorForeground); }
+  &.failed #loadMoreHint { color: inherit; flex: 1; }
+}
+.placeholder { padding: 16px var(--inset); color: var(--quiet); overflow-wrap: anywhere; }
+.load-sentinel { height: 1px; }
+.menu {
+  display: none;
+  position: fixed;
+  z-index: 3;
+  min-width: min(206px, calc(100vw - 8px));
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  padding: 4px;
+  overflow: auto;
+  color: var(--vscode-menu-foreground, var(--fg));
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--surface)));
+  border: 1px solid var(--vscode-menu-border, var(--rule));
+  border-radius: 5px;
+  box-shadow: 0 3px 10px var(--vscode-widget-shadow, transparent);
+  &.open { display: block; }
+  button.item {
+    width: 100%;
+    justify-content: start;
+    min-height: 24px;
+    color: inherit;
+    background: transparent;
+    border: none;
+    white-space: normal;
+    text-align: start;
+    &:hover, &:focus-visible { background: var(--vscode-menu-selectionBackground, var(--hover)); color: var(--vscode-menu-selectionForeground, inherit); }
+  }
+  .separator { height: 1px; margin-block: 4px; background: var(--vscode-menu-separatorBackground, var(--rule)); }
+}
+
+// 侧栏沿用同一套可排序表头；将四个单元格重排为摘要和元数据两行。
+@media (max-width: 42em) {
+  .toolbar { grid-template-columns: minmax(0, 1fr) auto; gap: 5px 9px; padding-block: 6px; }
+  .source-group { grid-column: 1 / -1; max-width: none; }
+  #status { max-width: 30vw; }
+  table, thead, tbody { display: block; }
+  thead { position: sticky; top: 0; z-index: 1; }
+  thead tr { display: flex; background: var(--strip); border-bottom: 1px solid var(--rule); }
+  thead th { position: static; padding: 4px 6px; font-size: var(--small); border: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  thead th[data-sort='message'] { flex: 1; }
+  tbody tr[data-revision] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: 'message message message' 'revision author date';
+    gap: 2px 10px;
+    align-items: baseline;
+    padding: 6px var(--inset);
+    border-bottom: 1px solid var(--hairline);
+    &.selected { box-shadow: inset 2px 0 var(--accent); }
+    td { width: auto; min-width: 0; padding: 0; border: none; box-shadow: none; }
+    .cell-message { grid-area: message; }
+    .cell-author { grid-area: author; }
+    .cell-date { grid-area: date; }
+    .cell-revision { grid-area: revision; text-align: left; }
+    td:not(.cell-message) { font-size: var(--small); overflow: hidden; text-overflow: ellipsis; }
+    .clamp-author { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+  .base-marker, .base-marker td { display: block; }
+  .footer { padding-inline: 5px; gap: 2px; flex-wrap: wrap; }
+  .footer:has(#loadMore[hidden]) { padding-inline: var(--inset); }
+  .file-row { gap: 6px; }
+}
+// SCM 默认展开高度可能只有 120px；此时保留一行工具栏，详情按需切换。
+@media (max-height: 270px) {
+  .toolbar { grid-template-columns: minmax(0, 1fr) auto auto; gap: 3px; padding: 3px 5px; }
+  .source-group { grid-column: auto; gap: 2px; }
+  .source-group > svg, #status, .search, .footer.finished, .files { display: none; }
+  button.compact { display: inline-flex; padding-inline: 5px; font-size: var(--small); }
+  #find.filtered, #find[aria-expanded='true'] { color: var(--vscode-textLink-foreground); background: var(--hover); }
+  .searching {
+    .source-group { display: none; }
+    .search { display: flex; grid-column: 1; grid-row: 1; }
+  }
+  .show-files {
+    .commits, .footer:not(.failed) { display: none; }
+    .files { display: flex; border: none; }
+  }
+  .commits, .files { min-height: 0; }
+  .files-header { padding-block: 3px; }
+  .footer { min-height: 0; padding-block: 2px; }
+  tbody tr[data-revision] { padding-block: 4px; }
+}
+@media (max-height: 155px) {
+  thead { position: static; }
+  .commits { scroll-padding-top: 0; }
+  .footer button { min-height: 20px; padding-block: 0; }
+}
+@media (forced-colors: active) {
+  .selected { outline: 1px solid Highlight !important; }
+}

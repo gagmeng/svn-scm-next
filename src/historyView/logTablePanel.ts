@@ -1,5 +1,6 @@
 import * as crypto from "crypto";
 import { Uri, WebviewPanel, window } from "vscode";
+import { stylesheet } from "../webview";
 import { getLogTableStrings, renderLogTableHtml } from "./logTableHtml";
 import {
   IRowArgs,
@@ -63,6 +64,7 @@ export class LogTablePanel {
     this.panel.webview.html = renderLogTableHtml({
       nonce: crypto.randomBytes(16).toString("hex"),
       cspSource: this.panel.webview.cspSource,
+      styleUri: stylesheet(this.panel.webview, "log-table"),
       strings: getLogTableStrings()
     });
 

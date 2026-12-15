@@ -134,14 +134,17 @@ export class RepositoryFilesWatcher implements IDisposable {
     if (!filename) {
       return;
     }
+    // `fs.watch` hands us a bare file name relative to the watched directory,
+    // not a URI — `Uri.parse` on it produced a schemeless non-file Uri.
+    const uri = Uri.file(join(this.root, getSvnDir(), filename));
     if (event === "change") {
-      this._onRepoChange.fire(Uri.parse(filename));
+      this._onRepoChange.fire(uri);
     } else if (event === "rename") {
-      exists(filename).then(doesExist => {
+      exists(uri.fsPath).then(doesExist => {
         if (doesExist) {
-          this._onRepoCreate.fire(Uri.parse(filename));
+          this._onRepoCreate.fire(uri);
         } else {
-          this._onRepoDelete.fire(Uri.parse(filename));
+          this._onRepoDelete.fire(uri);
         }
       });
     }

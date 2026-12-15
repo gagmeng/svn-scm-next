@@ -1,0 +1,78 @@
+// 两个 Webview 只依赖宿主的语义配色，不覆盖用户主题。
+:root {
+  color-scheme: light dark;
+  --surface: var(--vscode-editor-background);
+  --fg: var(--vscode-foreground);
+  --quiet: var(--vscode-descriptionForeground, var(--fg));
+  --rule: var(--vscode-contrastBorder, var(--vscode-panel-border, color-mix(in srgb, var(--fg) 16%, transparent)));
+  --hairline: color-mix(in srgb, var(--fg) 8%, transparent);
+  --accent: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
+  --hover: var(--vscode-list-hoverBackground, var(--hairline));
+  --inset: 14px;
+  --small: max(11px, 0.92em);
+  --mono: var(--vscode-editor-font-family, monospace);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; padding: 0; }
+body {
+  font-family: var(--vscode-font-family, system-ui);
+  font-size: var(--vscode-font-size, 13px);
+  font-weight: var(--vscode-font-weight, 400);
+  line-height: 1.45;
+  background: var(--surface);
+  color: var(--fg);
+}
+body.vscode-dark, body.vscode-high-contrast { color-scheme: dark; }
+body.vscode-light, body.vscode-high-contrast-light { color-scheme: light; }
+button, input, select, textarea {
+  min-width: 0;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+  border-radius: 3px;
+  color: var(--vscode-input-foreground, var(--fg));
+  background: var(--vscode-input-background);
+  font: inherit;
+}
+button, input, select { min-height: 27px; }
+input::placeholder, textarea::placeholder { color: var(--vscode-input-placeholderForeground, var(--quiet)); }
+select { cursor: pointer; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); }
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-inline: 12px;
+  border-color: var(--vscode-button-border, var(--vscode-contrastBorder, transparent));
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  cursor: pointer;
+  white-space: nowrap;
+  &:hover:enabled { background: var(--vscode-button-secondaryHoverBackground); }
+  &.primary {
+    background: var(--vscode-button-background);
+    color: var(--vscode-button-foreground);
+    &:hover:enabled { background: var(--vscode-button-hoverBackground); }
+  }
+  &.quiet {
+    color: var(--fg);
+    padding-inline: 6px;
+    border-color: transparent;
+    background: transparent;
+    &:hover:enabled { background: var(--vscode-toolbar-hoverBackground, var(--hover)); }
+  }
+}
+:disabled { cursor: default; color: var(--vscode-disabledForeground, var(--quiet)); }
+:focus-visible, input:focus, textarea:focus, select:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+svg { display: block; flex: none; }
+.status, .dir { color: var(--quiet); font-size: var(--small); }
+.name, .dir, .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dir { text-align: start; }
+@media (max-width: 600px) { :root { --inset: 9px; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
+body.vscode-reduce-motion * { animation: none !important; }

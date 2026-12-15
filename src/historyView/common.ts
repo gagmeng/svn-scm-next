@@ -1,12 +1,11 @@
 import { createHash } from "crypto";
 import * as path from "path";
-import dayjs from "dayjs";
-import relativeTime from "dayjs/plugin/relativeTime";
 import {
   commands,
   env,
   MarkdownString,
   TextDocumentShowOptions,
+  ThemeColor,
   ThemeIcon,
   TreeItem,
   Uri,
@@ -22,8 +21,6 @@ import { SvnRI } from "../svnRI";
 import { tempSvnFs } from "../temp_svn_fs";
 import { iconv } from "../vscodeModules";
 import { configuredEncoding } from "../encoding";
-
-dayjs.extend(relativeTime);
 
 export enum LogTreeItemKind {
   Repo = 1,
@@ -45,6 +42,8 @@ export interface ICachedLog {
   // Uri of svn repository
   svnTarget: Uri;
   isComplete: boolean;
+  loading?: boolean;
+  failure?: LogFailure;
   repo: IRemoteRepository;
   persisted: {
     readonly commitFrom: string;
@@ -81,6 +80,14 @@ export interface ILogPage {
   readonly key: string;
   readonly entries: ISvnLogEntry[];
   readonly isComplete: boolean;
+  readonly loading?: boolean;
+  readonly failure?: LogFailure;
+}
+
+export type LogAction = "loadMore" | "loadAll" | "refreshSource";
+export interface LogFailure {
+  readonly message: string;
+  readonly action: LogAction;
 }
 
 export function transform(
@@ -93,22 +100,40 @@ export function transform(
   });
 }
 
-export function getIconObject(iconName: string): { light: Uri; dark: Uri } {
-  // XXX Maybe use full path to extension?
-  // Path needs to be relative from out/
-  const iconsRootPath = path.join(__dirname, "..", "icons");
-  const toUri = (theme: string) =>
-    Uri.file(path.join(iconsRootPath, theme, `${iconName}.svg`));
-  return {
-    light: toUri("light"),
-    dark: toUri("dark")
-  };
+export function changeIcon(action: string): ThemeIcon {
+  switch (action) {
+    case "A":
+    case "added":
+      return new ThemeIcon(
+        "diff-added",
+        new ThemeColor("gitDecoration.addedResourceForeground")
+      );
+    case "D":
+    case "deleted":
+      return new ThemeIcon(
+        "diff-removed",
+        new ThemeColor("gitDecoration.deletedResourceForeground")
+      );
+    case "R":
+    case "replaced":
+      return new ThemeIcon(
+        "diff-renamed",
+        new ThemeColor("gitDecoration.modifiedResourceForeground")
+      );
+    default:
+      return new ThemeIcon(
+        "diff-modified",
+        new ThemeColor("gitDecoration.modifiedResourceForeground")
+      );
+  }
 }
 
 export async function copyCommitToClipboard(what: string, item: ILogTreeItem) {
   const clipboard = (env as any).clipboard;
   if (clipboard === undefined) {
-    window.showErrorMessage("Clipboard is supported in VS Code 1.30 and newer");
+    window.showErrorMessage(
+      l10n.t("Clipboard is supported in VS Code 1.30 and newer")
+    );
     return;
   }
   if (item.kind === LogTreeItemKind.Commit) {
@@ -154,7 +179,9 @@ export function insertBaseMarker(
       i++;
     }
     const titem = new TreeItem("BASE");
-    titem.tooltip = "Log entries above do not exist in working copy";
+    titem.tooltip = l10n.t(
+      "Entries above this line do not exist in the working copy."
+    );
     out.splice(i, 0, { kind: LogTreeItemKind.TItem, data: titem });
   }
   return undefined;
@@ -166,7 +193,7 @@ export async function checkIfFile(
 ): Promise<boolean | undefined> {
   if (e.localFullPath === undefined) {
     if (local) {
-      window.showErrorMessage("No working copy for this path");
+      window.showErrorMessage(l10n.t("No working copy for this path"));
     }
     return undefined;
   }
@@ -175,12 +202,12 @@ export async function checkIfFile(
     stat = await lstat(e.localFullPath.fsPath);
   } catch {
     window.showWarningMessage(
-      "Not available from this working copy: " + e.localFullPath
+      l10n.t("Not available in this working copy: {0}", e.localFullPath.fsPath)
     );
     return false;
   }
   if (!stat.isFile()) {
-    window.showErrorMessage("This target is not a file");
+    window.showErrorMessage(l10n.t("This target is not a file"));
     return false;
   }
   return true;
@@ -207,20 +234,27 @@ export function getLimit(): number {
  * page still ends the walk.
  */
 /// @note: cached.svnTarget should be valid
-export async function fetchMore(cached: ICachedLog, pageSize?: number) {
+export async function fetchMore(
+  cached: ICachedLog,
+  pageSize?: number,
+  signal?: AbortSignal
+) {
   let rfrom = cached.persisted.commitFrom;
   const entries = cached.entries;
   if (entries.length) {
     rfrom = entries[entries.length - 1].revision;
     rfrom = (Number.parseInt(rfrom, 10) - 1).toString();
   }
-  let moreCommits: ISvnLogEntry[] = [];
   const limit = pageSize ?? getLimit();
-  try {
-    moreCommits = await cached.repo.log(rfrom, "1", limit, cached.svnTarget);
-  } catch {
-    // Item didn't exist
-  }
+  const moreCommits = await cached.repo.log(
+    rfrom,
+    "1",
+    limit,
+    cached.svnTarget,
+    undefined,
+    signal
+  );
+  cached.failure = undefined;
   if (!needFetch(entries, moreCommits, limit)) {
     cached.isComplete = true;
   }
@@ -265,40 +299,36 @@ export function getCommitIcon(
 }
 
 export function getCommitDescription(commit: ISvnLogEntry): string {
-  const relativeDate = dayjs(commit.date).fromNow();
-  return `r${commit.revision}, ${relativeDate} by ${commit.author}`;
+  const date = new Date(commit.date);
+  return [
+    `r${commit.revision}`,
+    commit.author,
+    Number.isNaN(date.getTime()) ? undefined : getCommitRelativeDate(date)
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function getCommitLabel(commit: ISvnLogEntry): string {
-  if (!commit.msg) {
-    return "<blank>";
-  }
-  return commit.msg.split(/\r?\n/, 1)[0];
+  return commit.msg?.split(/\r?\n/, 1)[0] || l10n.t("<blank>");
 }
 
 export function getCommitToolTip(commit: ISvnLogEntry): MarkdownString {
   const markdown = new MarkdownString("", true);
 
-  // Author
+  markdown.appendMarkdown("$(git-commit) **");
+  markdown.appendText(`r${commit.revision}`);
+  markdown.appendMarkdown("**");
   if (commit.author) {
-    markdown.appendMarkdown("$(account)&nbsp;");
-    markdown.appendMarkdown("**");
+    markdown.appendMarkdown(" · $(account) ");
     markdown.appendText(commit.author);
-    markdown.appendMarkdown("**");
   }
-
-  // Date
   if (commit.date && !isNaN(Date.parse(commit.date))) {
-    const date = new Date(commit.date);
-    markdown.appendMarkdown(", $(history)&nbsp;");
-    markdown.appendText(getCommitRelativeDate(date));
-    markdown.appendMarkdown(` (${formatCommitDate(date)})`);
+    markdown.appendMarkdown(" · $(history) ");
+    markdown.appendText(formatCommitDate(new Date(commit.date)));
   }
-
-  markdown.appendMarkdown("\n\n---\n\n");
-
-  // Message
-  markdown.appendText(commit.msg || `(r${commit.revision})`);
+  markdown.appendMarkdown("\n\n");
+  markdown.appendText(commit.msg || l10n.t("<blank>"));
 
   // File stats with colored action counts
   if (commit.paths && commit.paths.length > 0) {
@@ -330,7 +360,7 @@ export function getCommitToolTip(commit: ISvnLogEntry): MarkdownString {
     if (parts.length > 0) {
       markdown.appendMarkdown("\n\n---\n\n");
       markdown.supportHtml = true;
-      markdown.appendMarkdown(parts.join(",&nbsp;"));
+      markdown.appendMarkdown(parts.join(" · "));
     }
   }
 
@@ -369,7 +399,7 @@ function getCommitRelativeDate(date: Date): string {
   }
 
   const months = Math.floor(days / 30);
-  if (months < 12) {
+  if (days < 365) {
     return months === 1
       ? l10n.t("1 month ago")
       : l10n.t("{0} months ago", months);
@@ -381,7 +411,7 @@ function getCommitRelativeDate(date: Date): string {
 
 /** Format a date to a localized string */
 function formatCommitDate(date: Date): string {
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString(env.language || undefined, {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -402,9 +432,10 @@ export async function downloadFile(
     const ri = nm.parse(arg.toString(true));
     const localPath = ri.localFullPath;
     if (localPath === undefined || !(await exists(localPath.path))) {
-      const errorMsg =
-        "BASE revision doesn't exist for " +
-        (localPath ? localPath.path : "remote path");
+      const errorMsg = l10n.t(
+        "BASE revision doesn't exist for {0}",
+        localPath ? localPath.path : l10n.t("remote path")
+      );
       window.showErrorMessage(errorMsg);
       throw new Error(errorMsg);
     }
@@ -414,7 +445,7 @@ export async function downloadFile(
   try {
     out = await repo.show(arg, revision);
   } catch (e) {
-    window.showErrorMessage("Failed to open path");
+    window.showErrorMessage(l10n.t("Failed to open path"));
     throw e;
   }
   return tempSvnFs.createTempSvnRevisionFile(arg, revision, out);
@@ -445,7 +476,7 @@ export async function openFileRemote(
   try {
     out = await repo.show(arg, against);
   } catch {
-    window.showErrorMessage("Failed to open path");
+    window.showErrorMessage(l10n.t("Failed to open path"));
     return;
   }
   const localUri = await tempSvnFs.createTempSvnRevisionFile(arg, against, out);
@@ -619,7 +650,7 @@ export async function openEntryDiff(
   const sides = await resolveEntryDiffSides(repo, path, revision, action);
 
   if (sides.leftIsEmpty && sides.rightIsEmpty) {
-    window.showWarningMessage("Cannot find previous commit");
+    window.showWarningMessage(l10n.t("Cannot find previous commit"));
     return;
   }
 

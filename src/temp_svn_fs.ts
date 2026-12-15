@@ -202,6 +202,28 @@ class TempSvnFs implements FileSystemProvider, Disposable {
     );
   }
 
+  /**
+   * A one-off text document under `tempsvnfs`, for content that has no file
+   * on disk: a commit preview, a revision range diff.
+   *
+   * The name carries a counter so repeated previews in one session open as
+   * separate documents instead of overwriting the tab behind the user.
+   */
+  private tempDocumentCount = 0;
+
+  public createTempDocument(folder: string, name: string, content: string) {
+    const dir = `doc-${folder}-${++this.tempDocumentCount}`;
+    if (!this._root.entries.has(dir)) {
+      this.createDirectory(Uri.parse(`tempsvnfs:/${dir}`));
+    }
+    const uri = Uri.parse(`tempsvnfs:/${dir}/${name}`, true);
+    this.writeFile(uri, encodeForEditor(content, uri), {
+      create: true,
+      overwrite: true
+    });
+    return uri;
+  }
+
   async createTempSvnRevisionFile(
     svnUri: Uri,
     revision: string,
@@ -316,7 +338,7 @@ class TempSvnFs implements FileSystemProvider, Disposable {
  * `svn.default.encoding` is deliberately not consulted: it names the encoding
  * of SVN's *output*, which `show()` has already undone by this point.
  */
-function encodeForEditor(content: string, uri: Uri): Buffer {
+export function encodeForEditor(content: string, uri: Uri): Buffer {
   const encoding = configuredEncoding(uri);
 
   if (encoding && iconv.encodingExists(encoding)) {

@@ -5,7 +5,8 @@ import {
   ExtensionContext,
   OutputChannel,
   Uri,
-  window
+  window,
+  l10n
 } from "vscode";
 import { registerCommands } from "./commands";
 import { ConstructorPolicy } from "./common/types";
@@ -71,7 +72,17 @@ async function init(
     [
       "repoLog",
       () => {
-        repoLogProvider = new RepoLogProvider(sourceControlManager);
+        // 已加载的日志页按仓库记在全局存储里，重开窗口时大型仓库不必从
+        // `svn log` 重新翻页。测试宿主没有 globalStorageUri 时自动关闭。
+        repoLogProvider = new RepoLogProvider(
+          sourceControlManager,
+          extensionContext.globalStorageUri?.fsPath
+        );
+        void repoLogProvider
+          .restoreStoredPages()
+          .catch(error =>
+            console.warn("SVN: could not restore the log cache", error)
+          );
         return repoLogProvider;
       }
     ],
@@ -147,11 +158,13 @@ async function _activate(context: ExtensionContext, disposables: Disposable[]) {
       outputChannel.appendLine(errMessage);
       outputChannel.show();
 
-      const findSvnExecutable = "Find SVN executable";
-      const download = "Download SVN";
-      const neverShowAgain = "Don't Show Again";
+      const findSvnExecutable = l10n.t("Find SVN executable");
+      const download = l10n.t("Download SVN");
+      const neverShowAgain = l10n.t("Don't Show Again");
       const choice = await window.showWarningMessage(
-        "SVN not found. Install it or configure it using the 'svn.path' setting.",
+        l10n.t(
+          "SVN not found. Install it or configure it using the 'svn.path' setting."
+        ),
         findSvnExecutable,
         download,
         neverShowAgain
