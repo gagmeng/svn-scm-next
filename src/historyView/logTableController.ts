@@ -296,7 +296,8 @@ export class LogTableController implements Disposable {
       openFileLocal: "svn.repolog.openFileLocal",
       openFileRemote: "svn.repolog.openFileRemote",
       compareWith: "svn.repolog.compareWith",
-      revertPathTo: "svn.repolog.revertPathTo"
+      revertPathTo: "svn.repolog.revertPathTo",
+      blameAtRevision: "svn.repolog.blameAtRevision"
     };
 
     const target = fileCommandMap[command];

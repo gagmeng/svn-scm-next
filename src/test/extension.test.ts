@@ -61,6 +61,7 @@ suite("Extension Tests", () => {
       "svn.repolog.updateTo",
       "svn.repolog.revertPathTo",
       "svn.repolog.compareWith",
+      "svn.repolog.blameAtRevision",
       "svn.repolog.showPathLog",
       "svn.showLogForPath"
     ];

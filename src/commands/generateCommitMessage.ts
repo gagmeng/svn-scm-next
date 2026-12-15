@@ -6,6 +6,7 @@ import { Repository } from "../repository";
 import { AIProvider } from "../ai/aiProvider";
 import { collectDiff } from "../ai/diffCollector";
 import { configuration } from "../helpers/configuration";
+import { isCancellationError } from "../cancellation";
 
 /**
  * Recent commit messages for the prompt's style examples. Failures (a fresh
@@ -68,7 +69,7 @@ export class GenerateCommitMessage extends Command {
         repository.inputBox.value = message;
       }
     } catch (error: unknown) {
-      if (error instanceof Error && error.message.includes("cancelled")) {
+      if (isCancellationError(error)) {
         return;
       }
       if (

@@ -1,6 +1,7 @@
 import * as assert from "assert";
 import { ConstructorPolicy, ICpOptions, ISvnOptions } from "../common/types";
 import { Svn } from "../svn";
+import SvnError from "../svnError";
 import { Repository } from "../svnRepository";
 
 suite("Svn Repository Tests", () => {
@@ -65,6 +66,40 @@ suite("Svn Repository Tests", () => {
     };
 
     await repository.rename("test.php", "tester.php");
+  });
+
+  test("propgetOptional treats only property-not-found as unset", async () => {
+    svn = new Svn(options);
+    const repository = await new Repository(
+      svn,
+      "/tmp",
+      "/tmp",
+      ConstructorPolicy.LateInit
+    );
+    repository.exec = async () => {
+      throw new SvnError({
+        message: "Failed to execute svn",
+        stderr:
+          "svn: warning: W200017: Property 'svn:eol-style' not found on 'f.txt'\nsvn: E200000: A problem occurred; see other errors for details",
+        exitCode: 1
+      });
+    };
+    assert.strictEqual(
+      await repository.propgetOptional("svn:eol-style", "/tmp/f.txt"),
+      undefined
+    );
+
+    repository.exec = async () => {
+      throw new SvnError({
+        message: "Failed to execute svn",
+        stderr: "svn: E170001: Authentication required",
+        exitCode: 1
+      });
+    };
+    await assert.rejects(
+      () => repository.propgetOptional("svn:eol-style", "/tmp/f.txt"),
+      (error: any) => error instanceof SvnError
+    );
   });
 
   test("Test lock with default message", async () => {

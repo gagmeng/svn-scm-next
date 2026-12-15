@@ -34,6 +34,7 @@
   "command.svn.openFile.title": "打开文件",
   "command.svn.openHEADFile.title": "打开文件 (HEAD)",
   "command.svn.patch.title": "显示所选的差异补丁",
+  "command.svn.createPatch.title": "创建补丁…",
   "command.svn.patchAll.title": "显示所有差异补丁",
   "command.svn.patchChangeList.title": "显示变更列表的补丁",
   "command.svn.pickCommitMessage.title": "选择之前的提交消息",
@@ -145,5 +146,11 @@
   "command.svn.editExternals.title": "编辑 svn:externals…",
   "configuration.svn.inlineBlame.enabled.description": "在文件编辑器当前行行尾显示内联 blame（作者与版本号）。",
   "configuration.svn.ai.useHistoryStyle.description": "在 AI 提示词中加入最近的提交信息，使生成的信息贴合仓库的撰写风格。",
-  "configuration.svn.ai.historyCount.description": "向 AI 提供多少条最近提交信息作为风格示例（0 表示禁用）。"
+  "configuration.svn.ai.historyCount.description": "向 AI 提供多少条最近提交信息作为风格示例（0 表示禁用）。",
+  "command.svn.editFileProperties.title": "编辑文件属性…",
+  "command.svn.showRepoLocks.title": "显示仓库锁",
+  "command.svn.showMergeInfo.title": "显示合并信息…",
+  "command.svn.generateChangelog.title": "生成变更日志 (AI)",
+  "command.svn.explainConflict.title": "解释冲突 (AI)",
+  "command.svn.repolog.blameAtRevision.title": "查看该版本的 blame"
 }

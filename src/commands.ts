@@ -28,6 +28,7 @@ import { OpenMergeEditor } from "./commands/openMergeEditor";
 import { OpenResourceBase } from "./commands/openResourceBase";
 import { OpenResourceHead } from "./commands/openResourceHead";
 import { Patch } from "./commands/patch";
+import { CreatePatch } from "./commands/createPatch";
 import { PatchAll } from "./commands/patchAll";
 import { PatchChangeList } from "./commands/patchChangeList";
 import { PickCommitMessage } from "./commands/pickCommitMessage";
@@ -68,6 +69,11 @@ import { Unlock } from "./commands/unlock";
 import { ManageLocks } from "./commands/manageLocks";
 import { EditIgnores } from "./commands/editIgnores";
 import { EditExternals } from "./commands/editExternals";
+import { EditFileProperties } from "./commands/editFileProperties";
+import { ShowRepoLocks } from "./commands/showRepoLocks";
+import { ShowMergeInfo } from "./commands/showMergeInfo";
+import { GenerateChangelog } from "./commands/generateChangelog";
+import { ExplainConflict } from "./commands/explainConflict";
 import { Shelve } from "./commands/shelve";
 import { Unshelve } from "./commands/unshelve";
 import { ShelveList } from "./commands/shelveList";
@@ -104,6 +110,7 @@ export function registerCommands(
   disposables.push(new PullIncommingChange());
   disposables.push(new PatchAll());
   disposables.push(new Patch());
+  disposables.push(new CreatePatch());
   disposables.push(new PatchChangeList());
   disposables.push(new Remove());
   disposables.push(new ResolveAll());
@@ -156,5 +163,10 @@ export function registerCommands(
   disposables.push(new ManageLocks());
   disposables.push(new EditIgnores());
   disposables.push(new EditExternals());
+  disposables.push(new EditFileProperties());
+  disposables.push(new ShowRepoLocks());
+  disposables.push(new ShowMergeInfo());
+  disposables.push(new GenerateChangelog());
+  disposables.push(new ExplainConflict());
   disposables.push(new InlineBlameProvider(sourceControlManager));
 }

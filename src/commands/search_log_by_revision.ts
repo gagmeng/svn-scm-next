@@ -11,7 +11,7 @@ export class SearchLogByRevision extends Command {
   }
 
   public async execute(repository: Repository) {
-    const input = await window.showInputBox({ prompt: "Revision?" });
+    const input = await window.showInputBox({ prompt: l10n.t("Revision?") });
     if (!input) {
       return;
     }

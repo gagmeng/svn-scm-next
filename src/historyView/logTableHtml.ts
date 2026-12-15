@@ -55,6 +55,7 @@ export interface ILogTableStrings {
   readonly compareRevisionWith: string;
   readonly comparePickFrom: string;
   readonly compareAnchor: string;
+  readonly blameAtRevision: string;
 }
 
 export function getLogTableStrings(): ILogTableStrings {
@@ -115,7 +116,8 @@ export function getLogTableStrings(): ILogTableStrings {
     comparePickFrom: l10n.t("Compare with another revision"),
     compareAnchor: l10n.t(
       "Compare anchor: click another revision to compare, Ctrl/Cmd-click to clear"
-    )
+    ),
+    blameAtRevision: l10n.t("Blame at this revision")
   };
 }
 

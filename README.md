@@ -188,12 +188,13 @@ Backup or migrate your SVN extension settings.
 - `SVN: Export SVN Settings` — Save all `svn.*` settings to a JSON file
 - `SVN: Import SVN Settings` — Load settings from a JSON file
 
-### 18. Apply Patch
+### 18. Create & Apply Patch
 
-Close the patch round-trip: patches created with `SVN: Create Patch` can be applied back onto the working copy.
+Close the patch round-trip: patches created with `SVN: Create Patch…` can be applied back onto the working copy.
 
 **Commands:**
 
+- `SVN: Create Patch…` — In the Source Control view, right-click one or more changed files and choose **Create Patch…** (also in the command palette): `svn diff` is written to the `.patch`/`.diff` file you pick in a save dialog, with raw bytes preserved so non-UTF-8 files still apply cleanly
 - `SVN: Apply Patch…` — Pick a `.patch`/`.diff` file and apply it with `svn patch` (cancellable)
 
 ### 19. Advanced Log Search
@@ -237,6 +238,38 @@ GitLens-style blame at the end of the line the cursor is on, inside ordinary fil
 | Setting | Description |
 |---|---|
 | `svn.inlineBlame.enabled` | Show inline blame at the end of the current line (default: `true`) |
+
+### 24. Patch Preview (dry-run)
+
+`SVN: Apply Patch…` now previews first: a `--dry-run` reports exactly which files the patch would touch and which would conflict — without modifying the working copy — then a confirmation dialog applies it. Cancelling either the preview or the apply kills the `svn` process.
+
+### 25. File Properties (needs-lock / eol-style / keywords)
+
+`SVN: Edit File Properties…` edits the file-level properties `svn:needs-lock` (toggle), `svn:eol-style` (`native`/`LF`/`CRLF`/`CR` or remove) and `svn:keywords` (`$Id$`/`$Date$`/`$Author$`/… expansion set). Also in the explorer context menu.
+
+### 26. Repository Lock Overview
+
+`SVN: Show Repository Locks` scans `svn status --show-updates` for entries locked on the *server* side — including locks held by others that the working copy alone cannot see — lists holder/date/comment, and offers breaking a lock (`unlock --force`, with a confirmation) or opening the file.
+
+### 27. Merge Tracking (mergeinfo)
+
+`SVN: Show Merge Info…` compares a chosen source branch against the current branch and reports the two lists `svn mergeinfo` maintains: revisions already merged and revisions still eligible — as a document you can read and copy from.
+
+### 28. AI Changelog & Conflict Explanation
+
+Two more uses of the configured language model (see `svn.ai.*`):
+
+- `SVN: Generate Changelog (AI)` — pick a revision range (`100:200`), a date range, or the latest 50 commits; the log is condensed into a Markdown changelog draft opened in an editor.
+- `SVN: Explain Conflict (AI)` — with a conflicted file open, the `.mine`/base/`.rN` artifacts svn left behind are analyzed: what each side changed, whether the changes overlap, and a concrete merge strategy.
+
+### 29. Log Table: Virtualized Rendering & Blame Jump
+
+- Histories beyond ~1500 loaded revisions render as a window around the scroll position (spacer rows preserve scrollbar geometry) instead of mounting every row — scrolling a fully-loaded large history no longer stalls the webview. Keyboard navigation walks the data model and works across the whole list.
+- Right-click a file in the changed-files panel → **Blame at this revision** opens blame for the file as it was at that commit.
+
+### 30. Hooks: merge / switch / patch
+
+`preMerge`/`postMerge`, `preSwitch`/`postSwitch` and `prePatch`/`postPatch` join the existing hook points, with the same semantics: pre hooks gate the operation, post-hook failures surface as warnings only. A `--dry-run` patch preview does not fire hooks (nothing is modified).
 
 ---
 

@@ -160,6 +160,11 @@ export class RepoLogProvider implements Disposable {
         this.compareWithCmd,
         this
       ),
+      commands.registerCommand(
+        "svn.repolog.blameAtRevision",
+        this.blameAtRevisionCmd,
+        this
+      ),
       // The docked view's title button opens the editor tab.
       //
       // `openTableInEditor` has no menu entry of its own — it is the tab host
@@ -714,14 +719,33 @@ export class RepoLogProvider implements Disposable {
     return openFileRemote(item.repo, ri.remoteFullPath, parent.revision);
   }
 
-  public openFileLocal(element: ILogTreeItem) {
+  public async openFileLocal(element: ILogTreeItem) {
     const commit = element.data as ISvnLogEntryPath;
     const item = this.getCached(element);
     const ri = item.repo.getPathNormalizer().parse(commit._);
-    if (!checkIfFile(ri, true)) {
+    if (!(await checkIfFile(ri, true))) {
       return;
     }
-    commands.executeCommand("vscode.open", unwrap(ri.localFullPath));
+    await commands.executeCommand("vscode.open", unwrap(ri.localFullPath));
+  }
+
+  /**
+   * Row action: open blame for the file as it was at the row's revision, so
+   * each blame line names who last touched it *up to that commit*.
+   */
+  public async blameAtRevisionCmd(element: ILogTreeItem) {
+    const commit = element.data as ISvnLogEntryPath;
+    const item = this.getCached(element);
+    const ri = item.repo.getPathNormalizer().parse(commit._);
+    if (!(await checkIfFile(ri, true))) {
+      return;
+    }
+    const parent = (element.parent as ILogTreeItem).data as ISvnLogEntry;
+    await commands.executeCommand(
+      "svn.blame",
+      unwrap(ri.localFullPath),
+      `1:${parent.revision}`
+    );
   }
 
   /**

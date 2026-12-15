@@ -429,6 +429,121 @@
       return index === -1 ? rows.length : index;
     }
 
+    // ------------------------------------------------------------------
+    // Virtualized rendering for very large histories
+    //
+    // Below the threshold the incremental-append path is kept as-is; above
+    // it, mounting ten thousand rows into the DOM at once stalls the webview,
+    // so only a window around the scroll position is mounted and spacer rows
+    // preserve the scrollbar geometry. Row heights vary (long messages wrap),
+    // so the spacer math uses a measured average that self-corrects after
+    // every window draw.
+    // ------------------------------------------------------------------
+    const VIRTUAL_THRESHOLD = 1500;
+    const WINDOW_OVERSCAN = 15;
+    const virtual = { rowHeight: 26, markerHeight: 24, rows: [] };
+    let virtualActive = false;
+    let scrollRaf = 0;
+
+    function spacerRow(px) {
+      const tr = document.createElement("tr");
+      tr.className = "vspace";
+      tr.setAttribute("aria-hidden", "true");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.style.height = px + "px";
+      td.style.padding = "0";
+      td.style.border = "0";
+      tr.appendChild(td);
+      return tr;
+    }
+
+    function drawWindow(rows, base) {
+      const container = el.commits;
+      const vpH = container.clientHeight || 400;
+      const rowH = virtual.rowHeight;
+      const markerH = virtual.markerHeight;
+      const mi = markerIndex(rows, base);
+      const winSize = Math.ceil(vpH / rowH) + WINDOW_OVERSCAN * 2;
+      // The BASE marker sits above row `mi` and shifts every row after it
+      // down by its height, so the scroll position translates into a row
+      // index only after accounting for that shift.
+      let estimate = Math.floor(container.scrollTop / rowH);
+      if (mi !== -1 && mi < estimate) {
+        estimate = Math.floor(Math.max(0, container.scrollTop - markerH) / rowH);
+      }
+      const first = Math.max(
+        0,
+        Math.min(estimate - WINDOW_OVERSCAN, Math.max(0, rows.length - winSize))
+      );
+      const last = Math.min(rows.length, first + winSize);
+
+      el.commitsBody.textContent = "";
+
+      if (first > 0) {
+        // Marker above the window lives inside the top spacer.
+        const topHeight =
+          first * rowH + (mi !== -1 && mi < first ? markerH : 0);
+        el.commitsBody.appendChild(spacerRow(topHeight));
+      }
+      for (let i = first; i < last; i++) {
+        if (mi !== -1 && i === mi) {
+          el.commitsBody.appendChild(baseMarkerRow(base));
+        }
+        el.commitsBody.appendChild(rowFor(rows[i]));
+      }
+      // A BASE marker below every row only appears when the window reaches
+      // the very end of the list.
+      if (mi === rows.length && last === rows.length) {
+        el.commitsBody.appendChild(baseMarkerRow(base));
+      }
+      if (last < rows.length) {
+        // Marker at or below the window's last row lives inside the bottom
+        // spacer. (mi === rows.length with last === rows.length was mounted
+        // above and is excluded by last < rows.length.)
+        const bottomHeight =
+          (rows.length - last) * rowH +
+          (mi !== -1 && mi >= last ? markerH : 0);
+        el.commitsBody.appendChild(spacerRow(bottomHeight));
+      }
+
+      // Correct the height estimates from what was actually mounted.
+      let total = 0;
+      let count = 0;
+      const drawn = el.commitsBody.querySelectorAll("tr[data-revision]");
+      Array.prototype.forEach.call(drawn, function (tr) {
+        total += tr.offsetHeight;
+        count++;
+      });
+      if (count > 0 && total > 0) {
+        virtual.rowHeight = total / count;
+      }
+      const marker = el.commitsBody.querySelector("tr.base-marker");
+      if (marker && marker.offsetHeight > 0) {
+        virtual.markerHeight = marker.offsetHeight;
+      }
+
+      drawnRevisions = rows.map(row => row.revision);
+      applyCommitSelection();
+    }
+
+    el.commits.addEventListener(
+      "scroll",
+      function () {
+        if (!virtualActive || scrollRaf) {
+          return;
+        }
+        scrollRaf = requestAnimationFrame(function () {
+          scrollRaf = 0;
+          if (!virtualActive) {
+            return;
+          }
+          drawWindow(virtual.rows, state.baseRevision);
+        });
+      },
+      { passive: true }
+    );
+
     function renderCommits() {
       const rows = visibleEntries();
       setStatus(rows.length);
@@ -439,6 +554,11 @@
       const previousScrollTop = el.commits.scrollTop;
 
       if (rows.length === 0) {
+        // Clear the virtualized state too: leaving virtualActive/rows behind
+        // lets keyboard navigation re-mount filtered-out rows and select a
+        // revision the filter hides.
+        virtualActive = false;
+        virtual.rows = [];
         el.commitsBody.textContent = "";
         drawnRevisions = [];
         el.commitsTable.hidden = true;
@@ -467,6 +587,50 @@
 
       const base = state.baseRevision;
       const sortKey = sort.column + (sort.ascending ? "+" : "-");
+
+      if (rows.length > VIRTUAL_THRESHOLD) {
+        virtualActive = true;
+        virtual.rows = rows;
+
+        // Same redraw semantics as the classic path: an unchanged view
+        // (append/refresh of the same source, sort, filter) keeps the scroll
+        // position; anything else restarts at the top.
+        const sameView =
+          lastRenderKey === state.activeKey &&
+          lastRenderSort === sortKey &&
+          lastRenderFilter === filterText &&
+          String(lastRenderBase) === String(base);
+        if (!sameView) {
+          el.commits.scrollTop = 0;
+        }
+
+        const headersV = el.commitsTable.querySelectorAll("thead th");
+        headersV.forEach(function (th) {
+          const column = th.dataset.sort;
+          th.setAttribute("aria-sort", column !== sort.column ? "none" : sort.ascending ? "ascending" : "descending");
+          const arrow = th.querySelector(".arrow");
+          if (arrow) {
+            arrow.remove();
+          }
+          if (column === sort.column) {
+            const span = document.createElement("span");
+            span.className = "arrow";
+            span.setAttribute("aria-hidden", "true");
+            th.appendChild(span);
+          }
+        });
+
+        lastRenderKey = state.activeKey;
+        lastRenderFirst = rows[0].revision;
+        lastRenderSort = sortKey;
+        lastRenderFilter = filterText;
+        lastRenderBase = base;
+
+        drawWindow(rows, base);
+        return;
+      }
+      virtualActive = false;
+      virtual.rows = [];
 
       // The body can only be *appended* when nothing that affects the drawn
       // order changed: same source, same sort, same filter, and the previous
@@ -1218,6 +1382,12 @@
           }
         },
         {
+          label: S.blameAtRevision,
+          run: function () {
+            runAction("blameAtRevision", commandFor(entry, pathEntry));
+          }
+        },
+        {
           label: S.compareWith,
           run: function () {
             runAction("compareWith", commandFor(entry, pathEntry));
@@ -1248,6 +1418,52 @@
     });
 
     function navigate(event, files) {
+      // Virtualized mode: the DOM only holds the visible window, so keyboard
+      // navigation walks the data model, then scrolls the target row into
+      // the mounted window before dispatching pointer-equivalent events.
+      if (!files && virtualActive) {
+        const dataRows = virtual.rows;
+        if (!dataRows.length) return;
+        const current = dataRows.findIndex(
+          row => String(row.revision) === String(selectedRevision)
+        );
+        let index = current < 0 ? 0 : current;
+        if (event.key === "ArrowDown") index = Math.min(index + 1, dataRows.length - 1);
+        else if (event.key === "ArrowUp") index = Math.max(0, index - 1);
+        else if (event.key === "Home") index = 0;
+        else if (event.key === "End") index = dataRows.length - 1;
+        else if (event.key !== "Enter" && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        selectRevision(dataRows[index].revision);
+
+        const rowH = virtual.rowHeight;
+        const mi = markerIndex(dataRows, state.baseRevision);
+        const top =
+          index * rowH +
+          (mi !== -1 && index >= mi ? virtual.markerHeight : 0);
+        const vpH = el.commits.clientHeight || 400;
+        if (top < el.commits.scrollTop || top > el.commits.scrollTop + vpH - rowH) {
+          el.commits.scrollTop = Math.max(0, top - Math.floor(vpH / 2));
+        }
+        drawWindow(dataRows, state.baseRevision);
+
+        const tr = el.commitsBody.querySelector(
+          'tr[data-revision="' + CSS.escape(String(dataRows[index].revision)) + '"]'
+        );
+        if (!tr) return;
+        tr.scrollIntoView?.({ block: "nearest" });
+        if (event.key === "Enter") {
+          tr.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+          if ((state.paths[selectedRevision] || []).length > 1) {
+            showFiles(true);
+            el.filesBody.focus();
+          }
+        } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          const rect = tr.getBoundingClientRect();
+          tr.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: rect.left + 12, clientY: rect.bottom }));
+        }
+        return;
+      }
       const rows = Array.from(files ? el.filesBody.querySelectorAll(".file-row") : el.commitsBody.querySelectorAll("tr[data-revision]"));
       if (!rows.length) return;
       const current = rows.findIndex(row => row.classList.contains("selected"));

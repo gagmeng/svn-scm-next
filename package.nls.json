@@ -34,6 +34,7 @@
   "command.svn.openFile.title": "Open File",
   "command.svn.openHEADFile.title": "Open File (HEAD)",
   "command.svn.patch.title": "Show diff patch for selected",
+  "command.svn.createPatch.title": "Create Patch…",
   "command.svn.patchAll.title": "Show all diff patch",
   "command.svn.patchChangeList.title": "Show patch from changelist",
   "command.svn.pickCommitMessage.title": "Pick a previous commit message",
@@ -145,5 +146,11 @@
   "command.svn.editExternals.title": "Edit svn:externals…",
   "configuration.svn.inlineBlame.enabled.description": "Show inline blame (author and revision) at the end of the current line in file editors.",
   "configuration.svn.ai.useHistoryStyle.description": "Include recent commit messages in the AI prompt so the generated message matches the repository's writing style.",
-  "configuration.svn.ai.historyCount.description": "How many recent commit messages are fed to the AI as style examples (0 disables)."
+  "configuration.svn.ai.historyCount.description": "How many recent commit messages are fed to the AI as style examples (0 disables).",
+  "command.svn.editFileProperties.title": "Edit File Properties…",
+  "command.svn.showRepoLocks.title": "Show Repository Locks",
+  "command.svn.showMergeInfo.title": "Show Merge Info…",
+  "command.svn.generateChangelog.title": "Generate Changelog (AI)",
+  "command.svn.explainConflict.title": "Explain Conflict (AI)",
+  "command.svn.repolog.blameAtRevision.title": "Blame at this revision"
 }

@@ -1,3 +1,23 @@
+## 2.26.0 (2026-12-15)
+
+### Features
+
+* **Patch preview** — `SVN: Apply Patch…` runs `svn patch --dry-run` first and shows which files would be touched and which would conflict before anything is modified; a modal confirmation then applies it. Hooks are not fired for the dry-run.
+* **Create Patch** — New `SVN: Create Patch…` in the Source Control file context menu (and the command palette): select one or more changed files, choose a destination in a save dialog, and their `svn diff` is written as a `.patch`/`.diff` file. Raw diff bytes are kept so GBK/other non-UTF-8 context lines still apply cleanly on another working copy.
+* **File property editing** — New `SVN: Edit File Properties…` covers `svn:needs-lock` (toggle), `svn:eol-style` (`native`/`LF`/`CRLF`/`CR`/remove) and `svn:keywords` (validated keyword set), complementing the directory-level `svn:ignore`/`svn:externals` editors.
+* **Repository lock overview** — New `SVN: Show Repository Locks` lists every lock held on the server side (via `svn status --show-updates`), including locks held by others, with owner/date/comment, and can break a lock after confirmation or open the locked file.
+* **Merge tracking** — New `SVN: Show Merge Info…` reports `svn mergeinfo`'s merged/eligible revision lists for a chosen source branch against the current branch.
+* **AI changelog and conflict explanation** — `SVN: Generate Changelog (AI)` drafts a Markdown changelog from a revision or date range of `svn log`; `SVN: Explain Conflict (AI)` analyzes the `.mine`/base/`.rN` artifacts of a text conflict and explains both sides plus a merge strategy.
+* **Virtualized log table** — Histories beyond 1500 loaded revisions mount only a window around the scroll position; spacer rows keep scrollbar geometry, and the row-height estimate self-corrects from measured rows. Keyboard navigation walks the data model and still reaches every revision.
+* **Blame at a revision from the log** — The changed-files panel's context menu gained "Blame at this revision".
+* **Inline blame tracks unsaved edits** — Line drift caused by typing is now compensated incrementally, so the cached blame stays aligned until the next save instead of pointing at the wrong row.
+* **Hooks for merge/switch/patch** — `preMerge`/`postMerge`, `preSwitch`/`postSwitch`, `prePatch`/`postPatch` join the hook points with the established semantics (pre gates, post warns only).
+
+### Internal
+
+* `plainLogAdvancedStreaming` accepts an optional entry limit (`svn log -l`).
+* The webview table script now has jsdom-level tests driving it with synthetic state messages.
+
 ## 2.25.0 (2026-12-14)
 
 ### Features

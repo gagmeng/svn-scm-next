@@ -185,6 +185,8 @@ export interface IFileStatus {
   reposStatus?: {
     props: string;
     item: string;
+    /** Present when the repository side of this entry carries a file lock. */
+    lock?: Record<string, unknown>;
   };
   [key: number]: IFileStatus;
 }

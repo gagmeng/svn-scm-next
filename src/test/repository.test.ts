@@ -1,4 +1,5 @@
 import * as assert from "assert";
+import { spawnSync } from "child_process";
 import { commands, Uri } from "vscode";
 import { SourceControlManager } from "../source_control_manager";
 import { Repository } from "../repository";
@@ -60,6 +61,28 @@ suite("Repository Tests", () => {
     const repository2 = sourceControlManager.getRepository(repository);
     assert.ok(repository2);
     assert.equal(repository, repository2);
+  });
+
+  test("getBranches walks the configured layout", async () => {
+    const repository: Repository | null = sourceControlManager.getRepository(
+      checkoutDir.fsPath
+    );
+    assert.ok(repository);
+    const url = testUtil.getSvnUrl(repoUri);
+    const created = spawnSync(
+      "svn",
+      ["mkdir", `${url}/branches/feature`, "-m", "create branch"],
+      { encoding: "utf8" }
+    );
+    assert.strictEqual(created.status, 0, created.stderr);
+
+    const branches = await repository!.getBranches();
+    assert.ok(branches.includes("trunk"), `missing trunk: ${branches}`);
+    assert.ok(
+      branches.includes("branches/feature"),
+      `missing branches/feature: ${branches}`
+    );
+    assert.ok(!branches.includes("branches"), "container dir listed as branch");
   });
 
   test("Try get current branch name", async () => {

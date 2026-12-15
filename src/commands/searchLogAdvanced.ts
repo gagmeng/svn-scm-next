@@ -2,6 +2,7 @@ import { Command } from "./command";
 import { window, Uri, commands, ProgressLocation, l10n } from "vscode";
 import { Repository } from "../repository";
 import { tempSvnFs } from "../temp_svn_fs";
+import { StreamingTextDecoder } from "../encoding";
 
 /**
  * Parse a user-typed date or date range into an svn `-r` argument.
@@ -107,15 +108,15 @@ export class SearchLogAdvanced extends Command {
         const controller = new AbortController();
         token.onCancellationRequested(() => controller.abort());
 
-        let content = "";
+        const decoder = new StreamingTextDecoder();
 
         try {
           await repository.plainLogAdvancedStreaming(
             searches,
             range,
             chunk => {
-              content += chunk.toString();
-              tempSvnFs.writeFile(uri, Buffer.from(content), {
+              const content = decoder.write(chunk);
+              tempSvnFs.writeFile(uri, Buffer.from(content, "utf8"), {
                 create: true,
                 overwrite: true
               });

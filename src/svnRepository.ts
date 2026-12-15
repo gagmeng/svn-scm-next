@@ -14,6 +14,7 @@ import {
   ISvnPathChange,
   ISvnPath,
   ISvnListItem,
+  SvnKindType,
   ISvnBlameInfo,
   ISvnTextConflictInputs
 } from "./common/types";
@@ -778,75 +779,65 @@ export class Repository {
     return info.url.replace(regex, "").replace(/\/$/, "");
   }
 
+  /**
+   * Branches of this repository according to the configured layout regexes
+   * (`layout.trunkRegex` / `layout.branchesRegex` / `layout.tagsRegex`).
+   *
+   * Walks the repository tree from the repository root, stopping at any
+   * directory that `getBranchName` recognises as a branch (so a branch's
+   * own sub-directories are never probed) and descending into container or
+   * project directories up to a small depth. Returns repo-relative paths
+   * ("trunk", "branches/foo", "tags/v1.0").
+   */
   public async getBranches() {
-    const trunkLayout = configuration.get<string>("layout.trunk");
-    const branchesLayout = configuration.get<string>("layout.branches");
-    const tagsLayout = configuration.get<string>("layout.tags");
-
     const repoUrl = await this.getRepoUrl();
-
     const branches: string[] = [];
+    const visited = new Set<string>();
+    const maxDepth = 4;
+    const maxDirectories = 200;
 
-    const promises = [];
+    const walk = async (folder: string, depth: number): Promise<void> => {
+      if (depth > maxDepth || visited.size >= maxDirectories) {
+        return;
+      }
+      const key = folder || "";
+      if (visited.has(key)) {
+        return;
+      }
+      visited.add(key);
 
-    if (trunkLayout) {
-      promises.push(
-        new Promise<string[]>(async resolve => {
-          try {
-            await this.exec([
-              "ls",
-              repoUrl + "/" + trunkLayout,
-              "--depth",
-              "empty"
-            ]);
+      let entries: ISvnListItem[] = [];
+      try {
+        const url = folder ? `${repoUrl}/${folder}` : repoUrl;
+        const result = await this.exec(["list", url, "--xml"]);
+        entries = await parseSvnList(result.stdout);
+      } catch (error) {
+        // A failure listing the repository root means the repository itself
+        // is unreachable (network, auth, deleted) — propagate it so callers
+        // can report the real error. Failures on individual subdirectories
+        // (a branch container removed concurrently, say) are skipped.
+        if (depth === 0) {
+          throw error;
+        }
+        return;
+      }
 
-            resolve([trunkLayout]);
-          } catch {
-            resolve([]);
-          }
-        })
-      );
-    }
+      for (const entry of entries) {
+        if (entry.kind !== SvnKindType.DIR) {
+          continue;
+        }
+        const childPath = folder ? `${folder}/${entry.name}` : entry.name;
+        if (getBranchName(childPath)) {
+          branches.push(childPath);
+          continue;
+        }
+        await walk(childPath, depth + 1);
+      }
+    };
 
-    const trees: string[] = [];
+    await walk("", 0);
 
-    if (branchesLayout) {
-      trees.push(branchesLayout);
-    }
-
-    if (tagsLayout) {
-      trees.push(tagsLayout);
-    }
-
-    for (const tree of trees) {
-      promises.push(
-        new Promise<string[]>(async resolve => {
-          const branchUrl = repoUrl + "/" + tree;
-
-          try {
-            const result = await this.exec(["ls", branchUrl]);
-
-            const list = result.stdout
-              .trim()
-              .replace(/\/|\\/g, "")
-              .split(/[\r\n]+/)
-              .filter((x: string) => !!x)
-              .map((i: string) => tree + "/" + i);
-
-            resolve(list);
-          } catch {
-            resolve([]);
-          }
-        })
-      );
-    }
-
-    const all = await Promise.all<any>(promises);
-    all.forEach(list => {
-      branches.push(...list);
-    });
-
-    return branches;
+    return branches.sort((a, b) => a.localeCompare(b));
   }
 
   public async newBranch(
@@ -866,6 +857,13 @@ export class Repository {
   }
 
   public async switchBranch(ref: string, force: boolean = false) {
+    await runHook(
+      "pre",
+      "switch",
+      [this.workspaceRoot],
+      this.workspaceRoot,
+      this.svn.svnPath
+    );
     const repoUrl = await this.getRepoUrl();
     const branchUrl = repoUrl + "/" + ref;
 
@@ -874,6 +872,12 @@ export class Repository {
     );
 
     this.resetInfoCache();
+    await runPostHook(
+      "switch",
+      [this.workspaceRoot],
+      this.workspaceRoot,
+      this.svn.svnPath
+    );
     return true;
   }
 
@@ -883,6 +887,13 @@ export class Repository {
     accept_action: string = "postpone",
     signal?: AbortSignal
   ) {
+    await runHook(
+      "pre",
+      "merge",
+      [this.workspaceRoot],
+      this.workspaceRoot,
+      this.svn.svnPath
+    );
     const repoUrl = await this.getRepoUrl();
     const branchUrl = repoUrl + "/" + ref;
 
@@ -895,6 +906,12 @@ export class Repository {
     await this.exec(args, { signal });
 
     this.resetInfoCache();
+    await runPostHook(
+      "merge",
+      [this.workspaceRoot],
+      this.workspaceRoot,
+      this.svn.svnPath
+    );
     return true;
   }
 
@@ -1065,6 +1082,30 @@ export class Repository {
   }
 
   /**
+   * Like `propget`, but returns `undefined` when the property is not set on
+   * the target. Only the "property not found" warning (W200017) counts as
+   * unset; permission, network or versioning errors propagate so callers do
+   * not mistake a failed read for an empty property.
+   */
+  public async propgetOptional(
+    propName: string,
+    target: string
+  ): Promise<string | undefined> {
+    try {
+      return await this.propget(propName, target);
+    } catch (error) {
+      if (
+        error instanceof SvnError &&
+        typeof error.stderr === "string" &&
+        /W200017|property '.*' not found/i.test(error.stderr)
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Write a versioned property (`svn propset`). The value travels as one argv
    * entry — no shell involved — so embedded newlines and glob characters in
    * ignore patterns are safe.
@@ -1094,11 +1135,39 @@ export class Repository {
    * relative to the working copy — patch files commonly live outside it
    * (downloads, a shared exchange folder).
    */
-  public async applyPatch(patchFile: string, signal?: AbortSignal) {
-    const result = await this.exec(["patch", patchFile, this.workspaceRoot], {
-      signal
-    });
+  public async applyPatch(
+    patchFile: string,
+    signal?: AbortSignal,
+    dryRun: boolean = false,
+    affectedFiles?: string[]
+  ) {
+    const hookFiles =
+      affectedFiles && affectedFiles.length > 0
+        ? affectedFiles
+        : [this.workspaceRoot];
+    if (!dryRun) {
+      await runHook(
+        "pre",
+        "patch",
+        hookFiles,
+        this.workspaceRoot,
+        this.svn.svnPath
+      );
+    }
+    const args = ["patch", patchFile, this.workspaceRoot];
+    if (dryRun) {
+      args.push("--dry-run");
+    }
+    const result = await this.exec(args, { signal });
     this.resetInfoCache();
+    if (!dryRun) {
+      await runPostHook(
+        "patch",
+        hookFiles,
+        this.workspaceRoot,
+        this.svn.svnPath
+      );
+    }
     return result.stdout;
   }
 
@@ -1217,11 +1286,15 @@ export class Repository {
     searches: string[],
     range: string | undefined,
     onStdout: (chunk: Buffer) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    limit?: number
   ) {
     const args = ["log"];
     if (range) {
       args.push("-r", range);
+    }
+    if (limit && limit > 0) {
+      args.push("-l", String(limit));
     }
     for (const search of searches) {
       args.push("--search", search);
@@ -1529,6 +1602,63 @@ export class Repository {
     const result = await this.exec(["unshelve", name]);
     this.resetInfoCache();
     return result.stdout;
+  }
+
+  /**
+   * `svn mergeinfo --show-revs <kind>` between a source branch URL and this
+   * working copy: which revisions are already merged vs still eligible.
+   */
+  public async mergeinfo(
+    sourceUrl: string,
+    kind: "merged" | "eligible"
+  ): Promise<string[]> {
+    const result = await this.exec([
+      "mergeinfo",
+      "--show-revs",
+      kind,
+      sourceUrl,
+      this.workspaceRoot
+    ]);
+    return result.stdout
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => /^r?\d+$/.test(line));
+  }
+
+  /**
+   * List every file lock held on the server side of this working copy.
+   * `svn status --show-updates` reports a `<lock>` inside `repos-status` for
+   * locked entries; the working-copy side alone does not know about locks
+   * held by others.
+   */
+  public async listRepoLocks(): Promise<
+    Array<{ path: string; owner?: string; created?: string; comment?: string }>
+  > {
+    const result = await this.exec(["stat", "--xml", "--show-updates"], {
+      timeout: 120000
+    });
+    const status = await parseStatusXml(result.stdout);
+    const locks: Array<{
+      path: string;
+      owner?: string;
+      created?: string;
+      comment?: string;
+    }> = [];
+    for (const s of status) {
+      const lock = s.reposStatus?.lock as
+        | { owner?: unknown; created?: unknown; comment?: unknown }
+        | undefined;
+      if (!lock) {
+        continue;
+      }
+      locks.push({
+        path: s.path,
+        owner: typeof lock.owner === "string" ? lock.owner : undefined,
+        created: typeof lock.created === "string" ? lock.created : undefined,
+        comment: typeof lock.comment === "string" ? lock.comment : undefined
+      });
+    }
+    return locks;
   }
 
   /** List all shelved change sets. Returns one name per line. */

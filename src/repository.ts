@@ -908,11 +908,7 @@ export class Repository implements IRemoteRepository {
   }
 
   public async getBranches() {
-    try {
-      return await this.repository.getBranches();
-    } catch {
-      return [];
-    }
+    return this.run(Operation.List, () => this.repository.getBranches());
   }
 
   @throttle
@@ -1118,10 +1114,15 @@ export class Repository implements IRemoteRepository {
     );
   }
 
-  public async applyPatch(patchFile: string) {
+  public async applyPatch(
+    patchFile: string,
+    dryRun: boolean = false,
+    affectedFiles?: string[]
+  ) {
     return this.run(
       Operation.ApplyPatch,
-      signal => this.repository.applyPatch(patchFile, signal),
+      signal =>
+        this.repository.applyPatch(patchFile, signal, dryRun, affectedFiles),
       true
     );
   }
@@ -1129,6 +1130,15 @@ export class Repository implements IRemoteRepository {
   public async propget(propName: string, target: string): Promise<string> {
     return this.run(Operation.Info, () =>
       this.repository.propget(propName, target)
+    );
+  }
+
+  public async propgetOptional(
+    propName: string,
+    target: string
+  ): Promise<string | undefined> {
+    return this.run(Operation.Info, () =>
+      this.repository.propgetOptional(propName, target)
     );
   }
 
@@ -1194,14 +1204,16 @@ export class Repository implements IRemoteRepository {
     searches: string[],
     range: string | undefined,
     onStdout: (chunk: Buffer) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    limit?: number
   ) {
     return this.run(Operation.Log, () =>
       this.repository.plainLogAdvancedStreaming(
         searches,
         range,
         onStdout,
-        signal
+        signal,
+        limit
       )
     );
   }
@@ -1306,6 +1318,23 @@ export class Repository implements IRemoteRepository {
 
   public async listShelves(): Promise<string[]> {
     return this.run(Operation.Info, () => this.repository.listShelves());
+  }
+
+  public async listRepoLocks() {
+    return this.run(Operation.Info, () => this.repository.listRepoLocks());
+  }
+
+  public async mergeinfo(
+    sourceUrl: string,
+    kind: "merged" | "eligible"
+  ): Promise<string[]> {
+    return this.run(Operation.Info, () =>
+      this.repository.mergeinfo(sourceUrl, kind)
+    );
+  }
+
+  public async getRepoUrl(): Promise<string> {
+    return this.run(Operation.Info, () => this.repository.getRepoUrl());
   }
 
   public async dropShelve(name: string): Promise<string> {

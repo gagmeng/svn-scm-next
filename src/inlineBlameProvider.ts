@@ -12,6 +12,7 @@ import {
 import { ISvnBlameInfo } from "./common/types";
 import { SourceControlManager } from "./source_control_manager";
 import { configuration } from "./helpers/configuration";
+import { applyLineChanges, newLineMap, lineDelta } from "./lineMapping";
 
 const DEBOUNCE_MS = 200;
 
@@ -29,6 +30,11 @@ export class InlineBlameProvider implements Disposable {
   // Bumped on every save: a fetch started before the save must not write its
   // now-stale result into the cache when it lands.
   private _generation = new Map<string, number>();
+  // Unsaved edits shift line numbers away from the cached blame (which
+  // describes the saved file). For each tracked file, `_lineMap` maps a
+  // current line index to the line index it had when the file was last
+  // saved. It is tracked from the first edit on, even before blame loads.
+  private _lineMap = new Map<string, number[]>();
   private _decorationType: TextEditorDecorationType;
   private _debounceTimer: NodeJS.Timeout | undefined;
   private _sourceControlManager: SourceControlManager;
@@ -51,6 +57,7 @@ export class InlineBlameProvider implements Disposable {
         this.onSelectionChange(e.textEditor)
       ),
       workspace.onDidSaveTextDocument(doc => this.onDocumentSaved(doc.uri)),
+      workspace.onDidChangeTextDocument(e => this.onDocumentChanged(e)),
       workspace.onDidChangeConfiguration(e => {
         if (e.affectsConfiguration("svn.inlineBlame.enabled")) {
           this.refreshAll();
@@ -82,6 +89,42 @@ export class InlineBlameProvider implements Disposable {
     }, DEBOUNCE_MS);
   }
 
+  private onDocumentChanged(e: import("vscode").TextDocumentChangeEvent): void {
+    const fsPath = e.document.uri.fsPath;
+    if (e.document.uri.scheme !== "file" || e.contentChanges.length === 0) {
+      return;
+    }
+
+    // The map is seeded on the first edit after a save. `document.lineCount`
+    // is already the post-edit count, so the pre-edit count is recovered by
+    // subtracting the net line delta of this event. Edits made before blame
+    // data is cached are tracked too: the fetch may land afterwards.
+    let map = this._lineMap.get(fsPath);
+    if (!map) {
+      let delta = 0;
+      for (const change of e.contentChanges) {
+        delta += lineDelta(change as any);
+      }
+      map = newLineMap(Math.max(1, e.document.lineCount - delta));
+    }
+
+    this._lineMap.set(fsPath, applyLineChanges(map, e.contentChanges as any));
+  }
+
+  /**
+   * Map a current editor line back to the line it was on when the file was
+   * last saved (which is what the cached blame describes). Best effort:
+   * lines inserted by the edit itself still resolve to some blame row, which
+   * is preferable to showing nothing while typing.
+   */
+  private savedLine(fsPath: string, currentLine: number): number {
+    const map = this._lineMap.get(fsPath);
+    if (!map || currentLine < 0 || currentLine >= map.length) {
+      return currentLine;
+    }
+    return Math.max(0, map[currentLine]);
+  }
+
   private onDocumentSaved(uri: Uri): void {
     if (uri.scheme !== "file") {
       return;
@@ -89,6 +132,7 @@ export class InlineBlameProvider implements Disposable {
     // Contents changed — cached blame line numbers no longer match.
     this._cache.delete(uri.fsPath);
     this._failed.delete(uri.fsPath);
+    this._lineMap.delete(uri.fsPath);
     this._generation.set(
       uri.fsPath,
       (this._generation.get(uri.fsPath) ?? 0) + 1
@@ -176,7 +220,7 @@ export class InlineBlameProvider implements Disposable {
     }
 
     const line = editor.selection.active.line;
-    const info = blameData[line];
+    const info = blameData[this.savedLine(doc.uri.fsPath, line)];
     if (!info || !info.revision) {
       editor.setDecorations(this._decorationType, []);
       return;

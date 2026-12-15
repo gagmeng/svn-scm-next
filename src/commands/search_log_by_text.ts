@@ -2,6 +2,7 @@ import { Command } from "./command";
 import { window, Uri, commands, ProgressLocation, l10n } from "vscode";
 import { Repository } from "../repository";
 import { tempSvnFs } from "../temp_svn_fs";
+import { StreamingTextDecoder } from "../encoding";
 
 export class SearchLogByText extends Command {
   constructor() {
@@ -9,7 +10,7 @@ export class SearchLogByText extends Command {
   }
 
   public async execute(repository: Repository) {
-    const input = await window.showInputBox({ prompt: "Search query" });
+    const input = await window.showInputBox({ prompt: l10n.t("Search query") });
     if (!input) {
       return;
     }
@@ -26,20 +27,20 @@ export class SearchLogByText extends Command {
       {
         cancellable: true,
         location: ProgressLocation.Notification,
-        title: "Searching Log"
+        title: l10n.t("Searching Log")
       },
       async (progress, token) => {
         const controller = new AbortController();
         token.onCancellationRequested(() => controller.abort());
 
-        let content = "";
+        const decoder = new StreamingTextDecoder();
 
         try {
           await repository.plainLogByTextStreaming(
             input,
             chunk => {
-              content += chunk.toString();
-              tempSvnFs.writeFile(uri, Buffer.from(content), {
+              const content = decoder.write(chunk);
+              tempSvnFs.writeFile(uri, Buffer.from(content, "utf8"), {
                 create: true,
                 overwrite: true
               });
@@ -49,7 +50,7 @@ export class SearchLogByText extends Command {
           return true;
         } catch (error) {
           if (controller.signal.aborted) {
-            progress.report({ message: "Search cancelled" });
+            progress.report({ message: l10n.t("Search cancelled") });
             return false;
           }
 

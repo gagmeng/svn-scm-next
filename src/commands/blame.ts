@@ -13,7 +13,10 @@ export class Blame extends Command {
 
   public async execute(...args: any[]): Promise<void> {
     if (args.length > 0 && args[0] instanceof Uri) {
-      await this._blameProvider.showBlame(args[0]);
+      // Optional second argument: blame range (e.g. "1:123"), used by the
+      // log table's "blame at this revision" row action.
+      const revision = typeof args[1] === "string" ? args[1] : undefined;
+      await this._blameProvider.showBlame(args[0], revision);
     } else {
       const editor = window.activeTextEditor;
       if (!editor) {

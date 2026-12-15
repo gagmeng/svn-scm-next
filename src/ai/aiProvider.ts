@@ -63,6 +63,11 @@ export class AIProvider {
     token: CancellationToken,
     history: string[] = []
   ): Promise<string> {
+    if (!configuration.get<boolean>("ai.enabled", true)) {
+      throw new Error(
+        l10n.t("AI features are disabled in settings (svn.ai.enabled).")
+      );
+    }
     const models = await this.selectModel();
     if (models.length === 0) {
       throw new Error(
@@ -96,6 +101,45 @@ export class AIProvider {
   }
 
   /**
+   * General-purpose one-shot prompt: same model selection and response
+   * cleanup as commit-message generation, for features like changelog
+   * drafting and conflict explanation.
+   */
+  public async generateText(
+    prompt: string,
+    progress: Progress<{ message?: string }>,
+    token: CancellationToken
+  ): Promise<string> {
+    if (!configuration.get<boolean>("ai.enabled", true)) {
+      throw new Error(
+        l10n.t("AI features are disabled in settings (svn.ai.enabled).")
+      );
+    }
+    const models = await this.selectModel();
+    if (models.length === 0) {
+      throw new Error(
+        l10n.t(
+          "No language model available. Please install GitHub Copilot or another LM extension."
+        )
+      );
+    }
+    const model = models[0];
+    progress.report({ message: l10n.t("Asking {0}...", model.name) });
+
+    const messages = [LanguageModelChatMessage.User(prompt)];
+    const response: LanguageModelChatResponse = await model.sendRequest(
+      messages,
+      {},
+      token
+    );
+    let result = "";
+    for await (const chunk of response.text) {
+      result += chunk;
+    }
+    return this.cleanResponse(result);
+  }
+
+  /**
    * Select model and collect diff in parallel, then stream response to inputBox
    */
   public async prepareAndGenerate(
@@ -105,6 +149,11 @@ export class AIProvider {
     onChunk?: (text: string) => void,
     historyPromise: Promise<string[]> = Promise.resolve([])
   ): Promise<string> {
+    if (!configuration.get<boolean>("ai.enabled", true)) {
+      throw new Error(
+        l10n.t("AI features are disabled in settings (svn.ai.enabled).")
+      );
+    }
     const totalStart = Date.now();
     outputChannel.info("[AI Commit] Start");
 

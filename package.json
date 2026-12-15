@@ -2,7 +2,7 @@
   "name": "svn-scm-next",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "2.25.0",
+  "version": "2.26.0",
   "publisher": "gagmeng",
   "engines": {
     "vscode": "^1.120.0"
@@ -360,6 +360,11 @@
         "category": "SVN"
       },
       {
+        "command": "svn.repolog.blameAtRevision",
+        "title": "%command.svn.repolog.blameAtRevision.title%",
+        "category": "SVN"
+      },
+      {
         "command": "svn.repolog.openTableInEditor",
         "title": "%command.svn.repolog.openTableInEditor.title%",
         "category": "SVN",
@@ -428,6 +433,11 @@
       {
         "command": "svn.patch",
         "title": "%command.svn.patch.title%",
+        "category": "SVN"
+      },
+      {
+        "command": "svn.createPatch",
+        "title": "%command.svn.createPatch.title%",
         "category": "SVN"
       },
       {
@@ -616,10 +626,44 @@
         "title": "%command.svn.editExternals.title%",
         "category": "SVN",
         "icon": "$(link-external)"
+      },
+      {
+        "command": "svn.editFileProperties",
+        "title": "%command.svn.editFileProperties.title%",
+        "category": "SVN",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "svn.showRepoLocks",
+        "title": "%command.svn.showRepoLocks.title%",
+        "category": "SVN",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "svn.showMergeInfo",
+        "title": "%command.svn.showMergeInfo.title%",
+        "category": "SVN",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "svn.generateChangelog",
+        "title": "%command.svn.generateChangelog.title%",
+        "category": "SVN",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "svn.explainConflict",
+        "title": "%command.svn.explainConflict.title%",
+        "category": "SVN",
+        "icon": "$(comment-discussion)"
       }
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "svn.repolog.blameAtRevision",
+          "when": "false"
+        },
         {
           "command": "svn.repolog.copymsg",
           "when": "false"
@@ -730,6 +774,10 @@
         },
         {
           "command": "svn.patch",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.createPatch",
           "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
         },
         {
@@ -1017,6 +1065,21 @@
           "command": "svn.close",
           "group": "navigation",
           "when": "scmProvider == svn"
+        },
+        {
+          "command": "svn.showRepoLocks",
+          "group": "2_svn@90",
+          "when": "config.svn.enabled && scmProvider == svn"
+        },
+        {
+          "command": "svn.showMergeInfo",
+          "group": "2_svn@91",
+          "when": "config.svn.enabled && scmProvider == svn"
+        },
+        {
+          "command": "svn.generateChangelog",
+          "group": "2_svn@92",
+          "when": "config.svn.enabled && scmProvider == svn"
         }
       ],
       "scm/resourceGroup/context": [
@@ -1089,6 +1152,11 @@
         },
         {
           "command": "svn.patch",
+          "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup != unversioned && scmResourceGroup != external && scmResourceGroup != conflicts",
+          "group": "navigation"
+        },
+        {
+          "command": "svn.createPatch",
           "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup != unversioned && scmResourceGroup != external && scmResourceGroup != conflicts",
           "group": "navigation"
         },
@@ -1226,6 +1294,11 @@
           "command": "svn.editExternals",
           "group": "9_svn@4",
           "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.editFileProperties",
+          "group": "9_svn@5",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && !explorerResourceIsFolder"
         }
       ],
       "editor/context": [

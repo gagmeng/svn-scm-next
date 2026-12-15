@@ -271,6 +271,41 @@ export function configuredEncoding(scope?: Uri): string | undefined {
   );
 }
 
+/**
+ * Decode a buffer using the same encoding policy as Svn.exec: BOM/CJK
+ * detection first, then the configured svn.default.encoding, then UTF-8.
+ */
+export function decodeText(buffer: Buffer): string {
+  let encoding = detectEncoding(buffer);
+  if (!encoding) {
+    encoding = configuration.get<string>("default.encoding");
+  }
+  if (!encoding || !iconv.encodingExists(encoding)) {
+    encoding = "utf8";
+  }
+  return iconv.decode(buffer, encoding);
+}
+
+/**
+ * Progressive decoder for streamed process output whose encoding is not known
+ * up front. The encoding is (re-)detected on everything received so far until
+ * a concrete non-UTF-8 encoding is recognised, and each call returns the whole
+ * text decoded so far — callers replace the document content with it, so a
+ * multibyte character split across chunks is never corrupted.
+ */
+export class StreamingTextDecoder {
+  private chunks: Buffer[] = [];
+
+  public write(chunk: Buffer): string {
+    this.chunks.push(chunk);
+    // Decode the complete buffer received so far: a chunk boundary may split
+    // a multibyte character, and an early prefix may be too short for the
+    // encoding detector, so each write replaces the previous partial result
+    // once more bytes make the answer unambiguous.
+    return decodeText(Buffer.concat(this.chunks));
+  }
+}
+
 export function detectEncoding(buffer: Buffer): string | null {
   const result = detectEncodingByBOM(buffer);
 
