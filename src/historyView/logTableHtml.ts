@@ -55,6 +55,12 @@ export interface ILogTableStrings {
   readonly compareRevisionWith: string;
   readonly comparePickFrom: string;
   readonly compareAnchor: string;
+  /** Persistent bar while an anchor is pinned: "Comparing from r{0}". */
+  readonly compareFromLabel: string;
+  /** Chip suffix when the pinned revision is filtered out of the visible rows. */
+  readonly compareAnchorFiltered: string;
+  /** aria-label/title of the chip's clear button. */
+  readonly compareClear: string;
   readonly blameAtRevision: string;
 }
 
@@ -117,6 +123,11 @@ export function getLogTableStrings(): ILogTableStrings {
     compareAnchor: l10n.t(
       "Compare anchor: click another revision to compare, Ctrl/Cmd-click to clear"
     ),
+    compareFromLabel: l10n.t(
+      "Comparing from r{0} — click another revision to diff the pair"
+    ),
+    compareAnchorFiltered: l10n.t("hidden by the current filter"),
+    compareClear: l10n.t("Clear the comparison anchor"),
     blameAtRevision: l10n.t("Blame at this revision")
   };
 }
@@ -157,6 +168,10 @@ export function renderLogTableHtml(options: {
       <input id="filter" type="search" placeholder="${escapeHtml(strings.filterPlaceholder)}" aria-label="${escapeHtml(strings.filter)}">
     </div>
     <span id="status" role="status" class="status"></span>
+  </div>
+  <div class="compare-bar" id="compareBar" hidden>
+    <span id="compareBarLabel" class="ellipsis"></span>
+    <button id="compareBarClear" class="quiet icon-button" title="${escapeHtml(strings.compareClear)}" aria-label="${escapeHtml(strings.compareClear)}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
   </div>
   <div class="split">
     <div class="commits" id="commits">

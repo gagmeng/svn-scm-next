@@ -4,6 +4,7 @@ import { isCancellationError } from "../cancellation";
 import { Repository } from "../repository";
 import { tempSvnFs } from "../temp_svn_fs";
 import { Command } from "./command";
+import { ensureAiDisclosure } from "./generateCommitMessage";
 import { parseDateRangeInput } from "./searchLogAdvanced";
 
 /** Upper bound on commits pulled for a range, to keep the prompt bounded. */
@@ -51,6 +52,11 @@ export class GenerateChangelog extends Command {
     }
 
     try {
+      // The range's commit messages go to the language model — same
+      // disclosure as commit-message generation, once per workspace.
+      if (!(await ensureAiDisclosure(repository))) {
+        return;
+      }
       const ai = new AIProvider();
       const result = await window.withProgress(
         {

@@ -40,8 +40,20 @@ export class ShowMergeInfo extends Command {
     // (`layout.showFullName = false`, e.g. "feature"); the branch list holds
     // repo-relative paths ("branches/feature"). Match the working-copy URL
     // against the listed branches so the comparison is exact either way.
-    const infoUrl = repository.svnInfo?.url ?? "";
-    const branchBase = repoUrl.replace(/\/$/, "") + "/";
+    // URLs arrive percent-encoded while `svn list` names are raw: decode
+    // both sides or a branch named "my branch" never matches its own URL
+    // and the current branch stays in the candidate list.
+    // A literal `%` that is not valid percent-encoding must not kill the
+    // command; undecodable input simply compares undecoded.
+    const decode = (value: string): string => {
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
+    };
+    const infoUrl = decode(repository.svnInfo?.url ?? "");
+    const branchBase = decode(repoUrl.replace(/\/$/, "")) + "/";
     const current =
       branches
         .filter(

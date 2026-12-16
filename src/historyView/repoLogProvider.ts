@@ -20,7 +20,11 @@ import { IRemoteRepository } from "../remoteRepository";
 import { Repository } from "../repository";
 import { dispose, toDisposable, unwrap } from "../util";
 import { LogPageStorage } from "./logPageStorage";
-import { mergeFreshPage, storedPageMatches } from "./logCacheStore";
+import {
+  freshJoinsStored,
+  mergeFreshPage,
+  storedPageMatches
+} from "./logCacheStore";
 import {
   checkIfFile,
   classifyReverseMergeError,
@@ -72,6 +76,17 @@ export class RepoLogProvider implements Disposable {
     new EventEmitter<string | undefined>();
   public readonly onDidChangeLogData: Event<string | undefined> =
     this._onDidChangeLogData.event;
+
+  /**
+   * Fires when a user action explicitly targets one log source — adding it,
+   * or asking for the log of a path whose source already exists.
+   *
+   * Table hosts select that source on this signal. Without it an explicit
+   * "show log for X" only *added* the source while the view kept showing
+   * whatever was selected before, which read as the command doing nothing.
+   */
+  private _onDidAddSource: EventEmitter<string> = new EventEmitter<string>();
+  public readonly onDidAddSource: Event<string> = this._onDidAddSource.event;
 
   private getCached(maybeItem?: ILogTreeItem): ICachedLog {
     const item = unwrap(maybeItem);
@@ -178,10 +193,15 @@ export class RepoLogProvider implements Disposable {
       // Test hook, in the same spirit as `svn.forceCommitMessageTest`: the
       // webview renders in another process, so the only observable proof that
       // the table received a state is the panel's own record of it. Not
-      // contributed in package.json, so it never appears in the palette.
-      commands.registerCommand("svn.repolog.getTableStateForTest", () =>
-        LogTablePanel.current?.lastStateForTest()
-      ),
+      // contributed in package.json, so it never appears in the palette, and
+      // registered only under SVN_TEST so production builds do not expose it.
+      ...(process.env.SVN_TEST === "1"
+        ? [
+            commands.registerCommand("svn.repolog.getTableStateForTest", () =>
+              LogTablePanel.current?.lastStateForTest()
+            )
+          ]
+        : []),
       this.sourceControlManager.onDidChangeRepository(
         async (_e: RepositoryChangeEvent) => {
           // A file change says the working copy moved on, not that loaded log
@@ -230,6 +250,7 @@ export class RepoLogProvider implements Disposable {
   public dispose() {
     dispose(this._dispose);
     this._onDidChangeLogData.dispose();
+    this._onDidAddSource.dispose();
   }
 
   /** The log sources this view is showing, in display order. */
@@ -266,7 +287,8 @@ export class RepoLogProvider implements Disposable {
       entries: cached.entries,
       isComplete: cached.isComplete,
       loading: cached.loading,
-      failure: cached.failure
+      failure: cached.failure,
+      loadingAll: this.loadAllControllers.has(key)
     };
   }
 
@@ -347,7 +369,13 @@ export class RepoLogProvider implements Disposable {
           cached.entries = mergeFreshPage(stored ?? [], target.entries);
           // 合并后的页可能已经覆盖到 revision 1；那一页本身是否“完整”
           // 以磁盘记录为准，否则界面上会一直显示“还有更早的版本”。
-          cached.isComplete = target.isComplete || this.storedComplete(key);
+          // 但继承的前提是 fresh 页与存下的行接得上：断档时 mergeFreshPage
+          // 会丢弃旧行，“旧遍历曾到 r1”对剩下的行不再成立，否则列表停在
+          // 新页底部却永远翻不下去。
+          const joined =
+            stored !== undefined && freshJoinsStored(stored, target.entries);
+          cached.isComplete =
+            target.isComplete || (joined && this.storedComplete(key));
         }
         if (page + 1 < maxPages && !target.isComplete)
           this._onDidChangeLogData.fire(key);
@@ -622,6 +650,8 @@ export class RepoLogProvider implements Disposable {
     // happens below once the target URL is known.
     if (this.logCache.has(repoLike)) {
       window.showWarningMessage(l10n.t("This log source already exists."));
+      // Still switch the view to it: the user explicitly asked for this log.
+      this._onDidAddSource.fire(repoLike);
       return;
     }
 
@@ -700,11 +730,13 @@ export class RepoLogProvider implements Disposable {
     const repoName = item.svnTarget.toString(true);
     if (this.logCache.has(repoName)) {
       window.showWarningMessage(l10n.t("This log source already exists."));
+      this._onDidAddSource.fire(repoName);
       return;
     }
 
     this.logCache.set(repoName, item);
     this._onDidChangeLogData.fire(undefined);
+    this._onDidAddSource.fire(repoName);
     // First page is fetched lazily, when the node is expanded.
   }
 
@@ -751,22 +783,81 @@ export class RepoLogProvider implements Disposable {
   /**
    * The working-copy repository behind a log source, or `undefined` with a
    * message when the source is a bare URL (no local files to operate on).
+   *
+   * The cache key is the source URL, not a checkout: two open working copies
+   * of the same branch share one log source. Acting on whichever instance
+   * happened to be cached first silently targeted the *other* checkout, and
+   * a checkout whose folder was removed from the workspace stayed the target
+   * even after disposal. Resolution therefore happens at action time against
+   * the *live* repositories; several matches make the user choose, so the
+   * target of a write is never ambiguous.
    */
-  private workingCopyOf(
+  private async pickWorkingCopy(
     item: ICachedLog,
     action: string
-  ): Repository | undefined {
-    if (item.repo instanceof Repository) {
-      return item.repo;
+  ): Promise<Repository | undefined> {
+    const targetUrl = item.svnTarget.toString(true);
+    const matches: Repository[] = [];
+
+    const consider = (repo: Repository) => {
+      if (!matches.includes(repo)) {
+        matches.push(repo);
+      }
+    };
+
+    // The instance the source was created from, while it is still open —
+    // a source aimed at a *path inside* the checkout (its URL is deeper than
+    // the branch root) is otherwise not matchable by branch root.
+    if (
+      item.repo instanceof Repository &&
+      this.sourceControlManager.getOpenRepository(item.repo)
+    ) {
+      consider(item.repo);
     }
 
-    window.showWarningMessage(
-      l10n.t(
-        "{0} requires a checked-out working copy; this log source is a repository URL.",
-        action
-      )
+    for (const repo of this.sourceControlManager.repositories) {
+      try {
+        const branch = repo.branchRoot.toString(true);
+        if (
+          targetUrl === branch ||
+          targetUrl.startsWith(branch.replace(/\/+$/, "") + "/")
+        ) {
+          consider(repo);
+        }
+      } catch {
+        // Repository info not read yet — it cannot confirm its URL.
+      }
+    }
+
+    if (matches.length === 0) {
+      window.showWarningMessage(
+        l10n.t(
+          "{0} requires a checked-out working copy; this log source is a repository URL.",
+          action
+        )
+      );
+      return undefined;
+    }
+
+    if (matches.length === 1) {
+      return matches[0];
+    }
+
+    const picked = await window.showQuickPick(
+      matches.map(repo => ({
+        label: path.basename(repo.workspaceRoot),
+        description: repo.workspaceRoot,
+        repo
+      })),
+      {
+        placeHolder: l10n.t(
+          "{0}: several working copies share this URL — pick the target",
+          action
+        )
+      }
     );
-    return undefined;
+
+    return picked?.repo;
   }
 
   /**
@@ -777,15 +868,16 @@ export class RepoLogProvider implements Disposable {
   public async revertRevisionCmd(element: ILogTreeItem) {
     const commit = element.data as ISvnLogEntry;
     const item = this.getCached(element);
-    const repo = this.workingCopyOf(item, l10n.t("Undoing a revision"));
+    const repo = await this.pickWorkingCopy(item, l10n.t("Undoing a revision"));
     if (!repo) {
       return;
     }
 
     const answer = await window.showWarningMessage(
       l10n.t(
-        "Undo r{0} in the working copy? The change is left uncommitted, for you to commit.",
-        commit.revision
+        "Undo r{0} in the working copy at {1}? The change is left uncommitted, for you to commit.",
+        commit.revision,
+        repo.workspaceRoot
       ),
       { modal: true },
       l10n.t("Undo revision")
@@ -856,15 +948,19 @@ export class RepoLogProvider implements Disposable {
   public async updateToCmd(element: ILogTreeItem) {
     const commit = element.data as ISvnLogEntry;
     const item = this.getCached(element);
-    const repo = this.workingCopyOf(item, l10n.t("Updating to a revision"));
+    const repo = await this.pickWorkingCopy(
+      item,
+      l10n.t("Updating to a revision")
+    );
     if (!repo) {
       return;
     }
 
     const answer = await window.showWarningMessage(
       l10n.t(
-        "Update the working copy to r{0}? Files newer than that revision will be temporarily reverted on disk.",
-        commit.revision
+        "Update the working copy at {1} to r{0}? Files newer than that revision will be temporarily reverted on disk.",
+        commit.revision,
+        repo.workspaceRoot
       ),
       { modal: true },
       l10n.t("Update to r{0}", commit.revision)
@@ -891,7 +987,7 @@ export class RepoLogProvider implements Disposable {
   public async revertPathToCmd(element: ILogTreeItem) {
     const commit = element.data as ISvnLogEntryPath;
     const item = this.getCached(element);
-    const repo = this.workingCopyOf(item, l10n.t("Reverting a file"));
+    const repo = await this.pickWorkingCopy(item, l10n.t("Reverting a file"));
     if (!repo) {
       return;
     }
@@ -904,7 +1000,9 @@ export class RepoLogProvider implements Disposable {
     }
 
     const parent = (element.parent as ILogTreeItem).data as ISvnLogEntry;
-    const localPath = this.workingCopyPathOf(element, commit);
+    // Resolve against the *picked* working copy, not the cached instance the
+    // source was created from — with two checkouts of one URL they differ.
+    const localPath = resolveWorkingCopyPath(commit._, repo.svnInfo);
 
     if (!localPath) {
       window.showWarningMessage(
@@ -922,9 +1020,10 @@ export class RepoLogProvider implements Disposable {
 
     const answer = await window.showWarningMessage(
       l10n.t(
-        "Overwrite {0} with its content at r{1}? The change is left uncommitted.",
+        "Overwrite {0} in {2} with its content at r{1}? The change is left uncommitted.",
         path.basename(localPath.fsPath),
-        revision
+        revision,
+        repo.workspaceRoot
       ),
       { modal: true },
       l10n.t("Revert file")

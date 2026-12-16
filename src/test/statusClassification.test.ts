@@ -21,7 +21,7 @@ function entry(
     path: filePath,
     status,
     props: PropStatus.NONE,
-    wcStatus: { locked: false, switched: false },
+    wcStatus: { locked: false, switched: false, treeConflicted: false },
     ...extra
   };
 }
@@ -135,7 +135,7 @@ suite("Status classification", () => {
   test("locked and switched entries are skipped but mark the working copy", () => {
     const locked = classify([
       entry("src/locked.ts", Status.NORMAL, {
-        wcStatus: { locked: true, switched: false }
+        wcStatus: { locked: true, switched: false, treeConflicted: false }
       })
     ]);
     assert.strictEqual(locked.changes.length, 0);
@@ -143,7 +143,7 @@ suite("Status classification", () => {
 
     const switched = classify([
       entry("src/switched.ts", Status.MODIFIED, {
-        wcStatus: { locked: false, switched: true }
+        wcStatus: { locked: false, switched: true, treeConflicted: false }
       })
     ]);
     assert.strictEqual(switched.changes.length, 0);
@@ -154,7 +154,7 @@ suite("Status classification", () => {
   test("the '.' entry carries the working copy's own state", () => {
     const result = classify([
       entry(".", Status.NORMAL, {
-        wcStatus: { locked: true, switched: false }
+        wcStatus: { locked: true, switched: false, treeConflicted: false }
       })
     ]);
 
@@ -177,6 +177,56 @@ suite("Status classification", () => {
 
     assert.strictEqual(result.remoteChanges.length, 1);
     assert.strictEqual(result.changes.length, 1, "and still a local change");
+  });
+
+  test("a server-side file lock never hides a local modification", () => {
+    // Regression: `repos-status.lock` used to be folded into the working-copy
+    // lock flag, and locked entries were skipped wholesale — the file
+    // vanished from SCM together with its staged state.
+    const result = classify([
+      entry("src/app.ts", Status.MODIFIED, {
+        reposStatus: {
+          props: PropStatus.NONE,
+          item: Status.MODIFIED,
+          lock: { token: "opaquelocktoken:x", owner: "someone-else" }
+        }
+      })
+    ]);
+
+    assert.strictEqual(result.changes.length, 1, "the change stays visible");
+    assert.strictEqual(result.conflicts.length, 0);
+    assert.strictEqual(result.remoteChanges.length, 1);
+  });
+
+  test("a tree conflict on a clean entry lands in the conflicts group", () => {
+    // svn reports `item=normal, props=none, tree-conflicted=true`; treating
+    // it as unchanged reported "no conflicts" while commits were blocked.
+    const result = classify([
+      entry("src/moved.ts", Status.NORMAL, {
+        wcStatus: { locked: false, switched: false, treeConflicted: true }
+      })
+    ]);
+
+    assert.strictEqual(result.changes.length, 0, "not a plain change");
+    assert.strictEqual(result.conflicts.length, 1);
+    assert.strictEqual(result.conflicts[0].conflictKind, "tree");
+  });
+
+  test("a property conflict lands in the conflicts group, not in changes", () => {
+    const result = classify([
+      entry("src/meta.ts", Status.NORMAL, { props: PropStatus.CONFLICTED })
+    ]);
+
+    assert.strictEqual(result.changes.length, 0);
+    assert.strictEqual(result.conflicts.length, 1);
+    assert.strictEqual(result.conflicts[0].conflictKind, "props");
+  });
+
+  test("a text conflict is classified as a text conflict", () => {
+    const result = classify([entry("src/broken.ts", Status.CONFLICTED)]);
+
+    assert.strictEqual(result.conflicts.length, 1);
+    assert.strictEqual(result.conflicts[0].conflictKind, "text");
   });
 });
 

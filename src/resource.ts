@@ -17,7 +17,13 @@ export class Resource implements SourceControlResourceState {
     private _type: string,
     private _renameResourceUri?: Uri,
     private _props?: string,
-    private _remote: boolean = false
+    private _remote: boolean = false,
+    /**
+     * Which kind of conflict this resource is, when it sits in the conflicts
+     * group. Drives the left-click action (the merge editor only understands
+     * text conflicts) and which `svn resolve --accept` choices make sense.
+     */
+    private _conflictKind?: "text" | "props" | "tree"
   ) {}
 
   @memoize
@@ -40,6 +46,10 @@ export class Resource implements SourceControlResourceState {
     return this._remote;
   }
 
+  get conflictKind(): "text" | "props" | "tree" | undefined {
+    return this._conflictKind;
+  }
+
   get decorations(): SourceControlResourceDecorations {
     const tooltip = this.tooltip;
     const strikeThrough = this.strikeThrough;
@@ -55,8 +65,14 @@ export class Resource implements SourceControlResourceState {
   @memoize
   get command(): Command {
     // A conflicted working copy file opens in the merge editor; the command
-    // falls back to a plain open when VS Code lacks the merge editor.
-    if (!this.remote && this.type === Status.CONFLICTED) {
+    // falls back to a plain open when VS Code lacks the merge editor. Only
+    // text conflicts have the mine/theirs artifacts the merge editor reads —
+    // a property or tree conflict would open meaningless or missing inputs.
+    if (
+      !this.remote &&
+      this.type === Status.CONFLICTED &&
+      (this._conflictKind === undefined || this._conflictKind === "text")
+    ) {
       return {
         command: "svn.openMergeEditor",
         title: l10n.t("Open in Merge Editor"),
@@ -96,6 +112,14 @@ export class Resource implements SourceControlResourceState {
   private get tooltip(): string {
     if (this.type === Status.ADDED && this.renameResourceUri) {
       return l10n.t("Renamed from {0}", this.renameResourceUri.fsPath);
+    }
+
+    if (this._conflictKind === "tree") {
+      return l10n.t("Tree conflict");
+    }
+
+    if (this._conflictKind === "props") {
+      return l10n.t("Property conflict");
     }
 
     if (

@@ -1,5 +1,6 @@
-import { SourceControlResourceState, window } from "vscode";
+import { l10n, SourceControlResourceState, window } from "vscode";
 import { getConflictPickOptions } from "../conflictItems";
+import { Resource } from "../resource";
 import { Command } from "./command";
 
 export class Resolve extends Command {
@@ -13,10 +14,17 @@ export class Resolve extends Command {
     if (selection.length === 0) {
       return;
     }
-    const picks = getConflictPickOptions();
+    // Content-oriented accepts (`mine-full`…) only make sense for text
+    // conflicts; narrow the menu when the selection is uniformly one kind.
+    const kinds = new Set(
+      selection.map(r => (r instanceof Resource ? r.conflictKind : undefined))
+    );
+    const uniformKind = kinds.size === 1 ? [...kinds][0] : undefined;
+
+    const picks = getConflictPickOptions(uniformKind);
 
     const choice = await window.showQuickPick(picks, {
-      placeHolder: "Select conflict option"
+      placeHolder: l10n.t("Select conflict option")
     });
 
     if (!choice) {

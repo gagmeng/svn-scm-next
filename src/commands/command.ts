@@ -412,7 +412,11 @@ export abstract class Command implements Disposable {
   }
 
   protected async openChange(
-    arg?: Resource | Uri | { uri: Uri; type: string },
+    arg?:
+      | Resource
+      | Uri
+      | { uri: Uri; type: string }
+      | { resourceUri?: unknown; type?: unknown },
     against?: string,
     resourceStates?: SourceControlResourceState[]
   ): Promise<void> {
@@ -440,6 +444,20 @@ export abstract class Command implements Disposable {
       );
 
       resources = [resource];
+    } else if (
+      arg &&
+      !(arg instanceof Resource) &&
+      "resourceUri" in arg &&
+      arg.resourceUri instanceof Uri
+    ) {
+      // Tree items (Incoming Changes view) carry `resourceUri`, not `uri`;
+      // treat them as explicit targets instead of falling back to whatever
+      // file happens to be focused in the editor.
+      const type =
+        "type" in arg && typeof arg.type === "string" ? arg.type : "modified";
+      resources = [
+        new Resource(arg.resourceUri, type, undefined, "none", true)
+      ];
     } else {
       let resource: Resource | undefined;
 
@@ -533,6 +551,9 @@ export abstract class Command implements Disposable {
       modifiedDocument,
       changes
     );
+    // Captured before the edit: applying it marks the document dirty by
+    // itself, so checking afterwards can never tell prior unsaved work apart.
+    const wasDirty = modifiedDocument.isDirty;
     const edit = new WorkspaceEdit();
     edit.replace(
       modifiedUri,
@@ -542,8 +563,40 @@ export abstract class Command implements Disposable {
       ),
       result
     );
-    workspace.applyEdit(edit);
-    await modifiedDocument.save();
+    // Both halves of the revert can fail independently: applying the edit can
+    // be rejected (read-only file, racing change) and the save can fail. The
+    // old code awaited neither result, so the editor could still show the
+    // pre-revert text while svn status already reported a clean file.
+    const applied = await workspace.applyEdit(edit);
+    if (!applied) {
+      window.showWarningMessage(
+        l10n.t(
+          "Could not apply the revert in the editor; the file may be read-only or was changed meanwhile."
+        )
+      );
+      return;
+    }
+    // A document that was dirty before the revert holds other unsaved edits;
+    // saving now would commit those to disk as a side effect the user never
+    // asked for. Leave the save to them.
+    if (wasDirty) {
+      window.showInformationMessage(
+        l10n.t(
+          "The selected changes were reverted in the editor; {0} still has unsaved changes — save it yourself when ready.",
+          path.basename(modifiedUri.fsPath)
+        )
+      );
+      return;
+    }
+    const saved = await modifiedDocument.save();
+    if (!saved) {
+      window.showWarningMessage(
+        l10n.t(
+          "The revert was applied but saving {0} failed.",
+          path.basename(modifiedUri.fsPath)
+        )
+      );
+    }
   }
 
   protected async addToIgnore(uris: Uri[]): Promise<void> {

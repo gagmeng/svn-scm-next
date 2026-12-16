@@ -88,14 +88,31 @@ export function decodeSegment(segment: Buffer): string {
   return iconv.decode(segment, encoding);
 }
 
+/** What a diff collection produced, including how lossy it is. */
+export interface ICollectedDiff {
+  /** The prompt-ready unified diff, possibly truncated. */
+  readonly diff: string;
+  /** Staged files that went into the diff. */
+  readonly fileCount: number;
+  /**
+   * The diff exceeded the prompt budget and only head+tail were kept. A
+   * truncated diff must be *disclosed* — silently sending a partial picture
+   * produces a commit message that claims changes it never saw.
+   */
+  readonly truncated: boolean;
+}
+
 /**
  * Collect diff content from the staged changes in the repository
  */
-export async function collectDiff(repository: Repository): Promise<string> {
+export async function collectDiff(
+  repository: Repository
+): Promise<ICollectedDiff> {
+  const empty: ICollectedDiff = { diff: "", fileCount: 0, truncated: false };
   const staged = repository.stagedChanges.resourceStates as Resource[];
 
   if (staged.length === 0) {
-    return "";
+    return empty;
   }
 
   const filePaths = staged
@@ -103,7 +120,7 @@ export async function collectDiff(repository: Repository): Promise<string> {
     .map(r => r.resourceUri.fsPath);
 
   if (filePaths.length === 0) {
-    return "";
+    return empty;
   }
 
   const buffer = await repository.patchBuffer(filePaths);
@@ -118,12 +135,15 @@ export async function collectDiff(repository: Repository): Promise<string> {
     // early hunks, the tail often carries the most recent changes. Truncating
     // only the head would silently drop the latter.
     const half = Math.floor(MAX_DIFF_LENGTH / 2);
-    return (
-      diff.substring(0, half) +
-      "\n... (truncated) ...\n" +
-      diff.substring(diff.length - half)
-    );
+    return {
+      diff:
+        diff.substring(0, half) +
+        "\n... (truncated) ...\n" +
+        diff.substring(diff.length - half),
+      fileCount: filePaths.length,
+      truncated: true
+    };
   }
 
-  return diff;
+  return { diff, fileCount: filePaths.length, truncated: false };
 }

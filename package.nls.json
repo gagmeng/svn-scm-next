@@ -152,5 +152,12 @@
   "command.svn.showMergeInfo.title": "Show Merge Info…",
   "command.svn.generateChangelog.title": "Generate Changelog (AI)",
   "command.svn.explainConflict.title": "Explain Conflict (AI)",
-  "command.svn.repolog.blameAtRevision.title": "Blame at this revision"
+  "command.svn.repolog.blameAtRevision.title": "Blame at this revision",
+  "command.svn.timeline.openDiff.title": "Show Changes",
+  "command.svn.timeline.openFileRemote.title": "Open File at This Revision",
+  "command.svn.timeline.copyRevision.title": "Copy Revision Number",
+  "command.svn.timeline.copyMessage.title": "Copy Commit Message",
+  "command.svn.copyPermalink.title": "Copy URL at Current Revision",
+  "command.svn.repolog.showPathLog.title": "Show log for path",
+  "command.svn.lock.title": "Get lock for current file"
 }

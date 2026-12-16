@@ -1,6 +1,7 @@
 import {
   DecorationOptions,
   Disposable,
+  l10n,
   Range,
   TextEditor,
   TextEditorDecorationType,
@@ -113,16 +114,16 @@ export class InlineBlameProvider implements Disposable {
 
   /**
    * Map a current editor line back to the line it was on when the file was
-   * last saved (which is what the cached blame describes). Best effort:
-   * lines inserted by the edit itself still resolve to some blame row, which
-   * is preferable to showing nothing while typing.
+   * last saved (which is what the cached blame describes), or `-1` for a
+   * line the unsaved edits created — it has no committed author and must say
+   * so instead of borrowing a neighbor's.
    */
   private savedLine(fsPath: string, currentLine: number): number {
     const map = this._lineMap.get(fsPath);
     if (!map || currentLine < 0 || currentLine >= map.length) {
       return currentLine;
     }
-    return Math.max(0, map[currentLine]);
+    return map[currentLine];
   }
 
   private onDocumentSaved(uri: Uri): void {
@@ -220,10 +221,22 @@ export class InlineBlameProvider implements Disposable {
     }
 
     const line = editor.selection.active.line;
-    const info = blameData[this.savedLine(doc.uri.fsPath, line)];
-    if (!info || !info.revision) {
-      editor.setDecorations(this._decorationType, []);
-      return;
+    const mapped = this.savedLine(doc.uri.fsPath, line);
+
+    let text: string;
+    if (mapped < 0) {
+      // A line written by the in-flight edits: attributing it to whoever
+      // committed the neighboring code is a lie.
+      text = l10n.t("Not committed yet");
+    } else {
+      const info = blameData[mapped];
+      if (!info || !info.revision) {
+        editor.setDecorations(this._decorationType, []);
+        return;
+      }
+      text = info.author
+        ? `${info.author} • r${info.revision}`
+        : `r${info.revision}`;
     }
 
     let lineEnd: Range;
@@ -239,10 +252,6 @@ export class InlineBlameProvider implements Disposable {
       editor.setDecorations(this._decorationType, []);
       return;
     }
-
-    const text = info.author
-      ? `${info.author} • r${info.revision}`
-      : `r${info.revision}`;
 
     const decoration: DecorationOptions = {
       range: lineEnd,

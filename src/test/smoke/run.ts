@@ -42,7 +42,12 @@ function main() {
   console.log(`launching ${host.codeExe}`);
   console.log(`  loading: ${host.packagedExtension}`);
 
-  const child = cp.spawn(host.codeExe, args, { stdio: "inherit" });
+  // The packaged extension gates its test-only commands (notably
+  // `svn.repolog.getTableStateForTest`, asserted below) behind SVN_TEST.
+  const child = cp.spawn(host.codeExe, args, {
+    stdio: "inherit",
+    env: { ...process.env, SVN_TEST: "1" }
+  });
 
   child.on("exit", code => {
     process.exit(code ?? 1);

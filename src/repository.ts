@@ -114,6 +114,10 @@ export class Repository implements IRemoteRepository {
   public changelists: Map<string, ISvnResourceGroup> = new Map();
   public conflicts: ISvnResourceGroup;
   private workspaceState: Memento;
+  /** Per-workspace persistent state, for one-time notices and user choices. */
+  public get memento(): Memento {
+    return this.workspaceState;
+  }
   public statusIgnored: IFileStatus[] = [];
   public statusExternal: IFileStatus[] = [];
   private disposables: Disposable[] = [];
@@ -519,6 +523,16 @@ export class Repository implements IRemoteRepository {
 
     // Update history provider refs (remote revision info)
     this.historyProvider?.updateRefs().catch(() => {});
+  }
+
+  /**
+   * Manual "refresh remote changes". Unlike the polling path this ignores the
+   * configured check frequency and awaits the scan, so the caller can tell
+   * the user when the list was actually refreshed — or that it failed and
+   * the visible list is stale.
+   */
+  public async refreshRemoteChangesNow(): Promise<void> {
+    await this.run(Operation.StatusRemote);
   }
 
   private onFSChange(_uri: Uri): void {
@@ -1218,6 +1232,17 @@ export class Repository implements IRemoteRepository {
     );
   }
 
+  public async logAdvancedXml(
+    searches: string[],
+    range: string | undefined,
+    signal?: AbortSignal,
+    limit?: number
+  ) {
+    return this.run(Operation.Log, () =>
+      this.repository.logAdvancedXml(searches, range, signal, limit)
+    );
+  }
+
   public async plainLogByTextBuffer(search: string) {
     return this.run(Operation.Log, () =>
       this.repository.plainLogByTextBuffer(search)
@@ -1471,6 +1496,18 @@ export class Repository implements IRemoteRepository {
       return;
     }
 
+    // Only *text* conflicts carry merge markers. A tree or property conflict
+    // never does, so the no-markers test must not auto-resolve it — saving
+    // the file would otherwise silently mark it resolved with `--accept
+    // working` while the structural conflict still stands.
+    if (
+      conflict instanceof Resource &&
+      conflict.conflictKind !== undefined &&
+      conflict.conflictKind !== "text"
+    ) {
+      return;
+    }
+
     const text = document.getText();
 
     // Check for lines begin with "<<<<<<", "=======", ">>>>>>>"
@@ -1563,9 +1600,13 @@ export class Repository implements IRemoteRepository {
       );
     }
 
+    // Cancellation must run at Notification location: the SourceControl
+    // progress slot renders no cancel button, so `cancellable: true` there
+    // was a promise nobody could act on — the token never fired and killing
+    // the svn process was impossible from the UI.
     return window.withProgress(
       {
-        location: ProgressLocation.SourceControl,
+        location: ProgressLocation.Notification,
         cancellable: true,
         title: operationTitle(operation)
       },

@@ -81,17 +81,38 @@ export function mergeFreshPage(
     return [...fresh];
   }
 
-  const oldestFresh = Number(fresh[fresh.length - 1].revision);
-  const newestStored = Number(stored[0].revision);
-
-  if (newestStored + 1 < oldestFresh) {
+  if (!freshJoinsStored(stored, fresh)) {
     return [...fresh];
   }
+
+  const oldestFresh = Number(fresh[fresh.length - 1].revision);
 
   return [
     ...fresh,
     ...stored.filter(item => Number(item.revision) < oldestFresh)
   ];
+}
+
+/**
+ * Whether the fresh page connects to the stored rows with no unfetched
+ * revisions in between.
+ *
+ * Only when this holds may the merged list inherit the stored page's
+ * completeness flag: with a gap the stored rows are dropped, so "the old
+ * walk once reached revision 1" says nothing about the rows that remain.
+ */
+export function freshJoinsStored(
+  stored: ISvnLogEntry[],
+  fresh: ISvnLogEntry[]
+): boolean {
+  if (fresh.length === 0 || stored.length === 0) {
+    return true;
+  }
+
+  const oldestFresh = Number(fresh[fresh.length - 1].revision);
+  const newestStored = Number(stored[0].revision);
+
+  return newestStored + 1 >= oldestFresh;
 }
 
 /**

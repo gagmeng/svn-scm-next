@@ -8,7 +8,13 @@ export class OpenHeadFile extends Command {
     super("svn.openHEADFile");
   }
 
-  public async execute(arg?: Resource | Uri | { uri: Uri; type: string }) {
+  public async execute(
+    arg?:
+      | Resource
+      | Uri
+      | { uri: Uri; type: string }
+      | { resourceUri?: unknown; type?: unknown }
+  ) {
     let resource: Resource | undefined;
 
     if (arg instanceof Resource) {
@@ -17,6 +23,14 @@ export class OpenHeadFile extends Command {
       resource = await this.getSCMResource(arg);
     } else if (arg && "uri" in arg && "type" in arg) {
       resource = new Resource(arg.uri, arg.type, undefined, undefined, true);
+    } else if (arg && "resourceUri" in arg && arg.resourceUri instanceof Uri) {
+      // Tree items from the Incoming Changes view carry `resourceUri` (+ a
+      // `type` we publish for exactly this), not `uri`. Falling through to
+      // the active-editor lookup opened the wrong file whenever the editor
+      // focused a different working copy.
+      const type =
+        "type" in arg && typeof arg.type === "string" ? arg.type : "modified";
+      resource = new Resource(arg.resourceUri, type, undefined, "none", true);
     } else {
       resource = await this.getSCMResource();
     }

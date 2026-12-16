@@ -1,6 +1,7 @@
 import { window, l10n } from "vscode";
 import { getConflictPickOptions } from "../conflictItems";
 import { Repository } from "../repository";
+import { Resource } from "../resource";
 import { handleSvnError } from "../svnErrorHandler";
 import { Command } from "./command";
 
@@ -17,8 +18,15 @@ export class ResolveAll extends Command {
     }
 
     for (const conflict of conflicts) {
-      const placeHolder = `Select conflict option for ${conflict.resourceUri.path}`;
-      const picks = getConflictPickOptions();
+      const placeHolder = l10n.t(
+        "Select conflict option for {0}",
+        conflict.resourceUri.fsPath
+      );
+      // `mine-full`-style answers are meaningless for property/tree
+      // conflicts; offer only what this conflict kind understands.
+      const kind =
+        conflict instanceof Resource ? conflict.conflictKind : undefined;
+      const picks = getConflictPickOptions(kind);
 
       const choice = await window.showQuickPick(picks, { placeHolder });
 
@@ -28,7 +36,9 @@ export class ResolveAll extends Command {
 
       try {
         const response = await repository.resolve(
-          [conflict.resourceUri.path],
+          // fsPath, not `.path`: on Windows the latter keeps a leading
+          // slash (`/c:/…`) which svn does not accept as a local target.
+          [conflict.resourceUri.fsPath],
           choice.label
         );
         window.showInformationMessage(response);

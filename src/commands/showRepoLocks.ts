@@ -29,8 +29,14 @@ export class ShowRepoLocks extends Command {
     }
 
     if (locks.length === 0) {
+      // The scan is `svn status --show-updates` rooted at this working copy:
+      // a sparse or subdirectory checkout sees only its own tree, so "no
+      // locks found" must not claim the whole repository is lock-free.
       window.showInformationMessage(
-        l10n.t("No file locks held on the repository.")
+        l10n.t(
+          "No file locks found within this working copy ({0}). Locks outside the checkout are not visible.",
+          repository.workspaceRoot
+        )
       );
       return;
     }
@@ -51,7 +57,7 @@ export class ShowRepoLocks extends Command {
       })),
       {
         placeHolder: l10n.t(
-          "{0} file(s) locked on the repository",
+          "{0} file(s) locked within this working copy's tree",
           locks.length
         )
       }
@@ -63,13 +69,15 @@ export class ShowRepoLocks extends Command {
     const action = await window.showQuickPick(
       [
         {
+          label: l10n.t("Open File"),
+          action: "open" as const
+        },
+        // The destructive one goes last: force-releasing somebody else's lock
+        // is the exceptional path, not the default answer.
+        {
           label: l10n.t("Break Lock (force unlock)"),
           description: l10n.t("Force-release the lock held by someone else"),
           action: "break" as const
-        },
-        {
-          label: l10n.t("Open File"),
-          action: "open" as const
         }
       ],
       { placeHolder: pick.label }

@@ -19,8 +19,6 @@ import { configuration } from "../helpers/configuration";
 import { IRemoteRepository } from "../remoteRepository";
 import { SvnRI } from "../svnRI";
 import { tempSvnFs } from "../temp_svn_fs";
-import { iconv } from "../vscodeModules";
-import { configuredEncoding } from "../encoding";
 
 export enum LogTreeItemKind {
   Repo = 1,
@@ -82,6 +80,12 @@ export interface ILogPage {
   readonly isComplete: boolean;
   readonly loading?: boolean;
   readonly failure?: LogFailure;
+  /**
+   * A cancellable "load all" walk is in flight for this source. The view
+   * renders its cancel button from this flag rather than remembering which
+   * button was pressed — the walk outlives source switches and redraws.
+   */
+  readonly loadingAll?: boolean;
 }
 
 export type LogAction = "loadMore" | "loadAll" | "refreshSource";
@@ -492,11 +496,19 @@ export async function openFileRemote(
  * Returns `undefined` for a path that has no history there — added later, or
  * already deleted — which callers render as "file did not exist" rather than
  * as a diff against an unrelated commit.
+ *
+ * `inclusiveEnd` changes what a hit exactly at `revision` means. For a
+ * modification diff the caller wants the content *before* the commit, so a
+ * hit at `revision` steps one further down (`revision - 1`). For a deletion
+ * diff the wanted content is the state *at* `revision - 1` — and a file that
+ * was modified exactly there already IS that state; stepping down once more
+ * diffs against one change too many.
  */
 export async function findPreviousRevision(
   repo: IRemoteRepository,
   path: string,
-  revision: string
+  revision: string,
+  inclusiveEnd = false
 ): Promise<string | undefined> {
   const parsed = Number.parseInt(revision, 10);
 
@@ -516,7 +528,11 @@ export async function findPreviousRevision(
 
   // A path that changed *in* `revision` has that revision as its own last
   // change; the previous content comes from the revision before it.
-  if (prev !== undefined && Number.parseInt(prev, 10) === parsed) {
+  if (
+    !inclusiveEnd &&
+    prev !== undefined &&
+    Number.parseInt(prev, 10) === parsed
+  ) {
     if (parsed <= 1) {
       return undefined;
     }
@@ -609,10 +625,12 @@ export async function resolveEntryDiffSides(
 
   if (action === "D") {
     const before = Number.parseInt(revision, 10) - 1;
+    // Inclusive: the left side is the content *at* the revision before the
+    // deletion. A file modified exactly there must not step down once more.
     const previous =
       Number.isNaN(before) || before < 1
         ? undefined
-        : await findPreviousRevision(repo, path, String(before));
+        : await findPreviousRevision(repo, path, String(before), true);
 
     return {
       leftRevision: previous,
@@ -705,28 +723,29 @@ export async function revertFileToRevision(
   localPath: Uri
 ): Promise<void> {
   const parsedPath = repo.getPathNormalizer().parse(commitPath);
-  let content: string;
 
-  try {
-    content = await repo.show(parsedPath.remoteFullPath, revision);
-  } catch {
-    window.showErrorMessage(
-      l10n.t("Unable to read {0} at r{1}", commitPath, revision)
+  // Never overwrite a file whose editor holds unsaved changes: the next save
+  // would silently wipe the restored content and the user would commit the
+  // old text believing it is the reverted one.
+  const dirtyDocument = workspace.textDocuments.find(
+    document =>
+      document.uri.toString() === localPath.toString() && document.isDirty
+  );
+  if (dirtyDocument) {
+    throw new Error(
+      l10n.t(
+        "{0} has unsaved changes; save or revert them before restoring a revision.",
+        path.basename(localPath.fsPath)
+      )
     );
-    return;
   }
 
-  // Only a configured encoding counts here too: the setting defaults to
-  // `utf8`, and writing UTF-8 into a GBK working copy would corrupt the file
-  // the user is about to commit.
-  const encoding = configuredEncoding(localPath);
-
-  await workspace.fs.writeFile(
-    localPath,
-    encoding
-      ? Buffer.from(iconv.encode(content, encoding))
-      : Buffer.from(content, "utf8")
-  );
+  // Raw bytes end to end. The previous implementation read through `show()`
+  // (a decoded string) and wrote it back with a guessed encoding: binary
+  // files came out roughly double size and were destroyed, GBK/BOM text was
+  // re-encoded. `showBuffer` keeps `svn cat` output byte-identical.
+  const content = await repo.showBuffer(parsedPath.remoteFullPath, revision);
+  await workspace.fs.writeFile(localPath, content);
 }
 
 /**

@@ -42,6 +42,13 @@ export class Shelve extends Command {
       placeHolder: l10n.t("Describe the shelved changes")
     });
 
+    // Esc dismisses the box with `undefined`: that is a cancel, not an empty
+    // message. Shelving anyway would rewrite the working copy the user
+    // believed they had left alone.
+    if (message === undefined) {
+      return;
+    }
+
     const files = selection.map(r => r.resourceUri.fsPath);
 
     try {

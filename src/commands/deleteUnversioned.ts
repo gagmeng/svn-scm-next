@@ -15,9 +15,35 @@ export class DeleteUnversioned extends Command {
       return;
     }
     const uris = selection.map(resource => resource.resourceUri);
+
+    // Directories are deleted recursively; the confirmation must say so, or
+    // "selected files" reads as if only the top-level entries go away.
+    let dirCount = 0;
+    for (const uri of uris) {
+      try {
+        if (
+          (await exists(uri.fsPath)) &&
+          (await lstat(uri.fsPath)).isDirectory()
+        ) {
+          dirCount++;
+        }
+      } catch {
+        // A vanished entry is fine: the delete loop below reports it.
+      }
+    }
+
     const yes = l10n.t("Yes");
     const answer = await window.showWarningMessage(
-      l10n.t("Would you like to delete selected files?"),
+      dirCount > 0
+        ? l10n.t(
+            "Delete {0} selected item(s), including {1} folder(s) with all their contents? This cannot be undone.",
+            uris.length,
+            dirCount
+          )
+        : l10n.t(
+            "Delete {0} selected file(s)? This cannot be undone.",
+            uris.length
+          ),
       { modal: true },
       yes,
       l10n.t("No")
@@ -36,7 +62,10 @@ export class DeleteUnversioned extends Command {
           const stat = await lstat(fsPath);
 
           if (stat.isDirectory()) {
-            deleteDirectory(fsPath);
+            // Await it: without `await` the recursive delete outlives the
+            // loop, its failures escape the report, and "done" can be shown
+            // while children are still being removed.
+            await deleteDirectory(fsPath);
           } else {
             await unlink(fsPath);
           }

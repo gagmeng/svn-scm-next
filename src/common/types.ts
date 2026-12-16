@@ -165,8 +165,11 @@ export interface ISvnResourceGroup extends SourceControlResourceGroup {
 }
 
 export interface IWcStatus {
+  /** Working-copy lock (`wc-locked="true"`): the copy needs `svn cleanup`. */
   locked: boolean;
   switched: boolean;
+  /** `tree-conflicted="true"` on wc-status: a tree conflict, not a text one. */
+  treeConflicted: boolean;
 }
 
 export interface IFileStatus {
@@ -201,6 +204,8 @@ export interface IEntry {
     movedFrom?: string;
     wcLocked?: string;
     switched?: string;
+    /** Raw `tree-conflicted` attribute after camel-casing, `"true"` when set. */
+    treeConflicted?: string;
     commit: {
       revision: string;
       author: string;

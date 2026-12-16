@@ -3,10 +3,37 @@ import { iconv, jschardet } from "./vscodeModules";
 import * as chardet from "chardet";
 import { configuration } from "./helpers/configuration";
 
-if (jschardet.Constants) {
+/**
+ * Tune jschardet's detection thresholds for working-copy content.
+ *
+ * jschardet is a singleton shared by every importer, so these mutations are
+ * global; keeping them inside one explicitly named function documents that
+ * they are deliberate configuration, not accidental side effects, and gives
+ * a single place to adjust when jschardet's internals change (the model
+ * fields below are not part of its public API — a major upgrade can rename
+ * or drop them, which is why each write is guarded).
+ *
+ * - `MINIMUM_THRESHOLD` 0.2 (upstream default 0.2 in chardet, but jschardet
+ *   resets it per version): the confidence floor below which a guess is
+ *   reported as "unknown". The callers additionally require >= 0.8, so this
+ *   only affects jschardet's internal early-exit behaviour.
+ * - `MacCyrillicModel.mTypicalPositiveRatio` +0.001: a tie-break nudge
+ *   inherited from the original svn-scm. Short Cyrillic samples score almost
+ *   identically across the Cyrillic models; without the nudge MacCyrillic
+ *   loses ties it should win and the same bytes flip encoding between runs.
+ */
+function configureJschardet(): void {
+  if (!jschardet.Constants) {
+    return;
+  }
   jschardet.Constants.MINIMUM_THRESHOLD = 0.2;
-  jschardet.MacCyrillicModel.mTypicalPositiveRatio += 0.001;
+  const macModel = jschardet.MacCyrillicModel;
+  if (macModel && typeof macModel.mTypicalPositiveRatio === "number") {
+    macModel.mTypicalPositiveRatio += 0.001;
+  }
 }
+
+configureJschardet();
 
 /**
  * The encodings tried, in order, when content is not valid UTF-8.

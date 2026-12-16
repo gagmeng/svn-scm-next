@@ -7,6 +7,7 @@ import { Repository } from "../repository";
 import { handleSvnError } from "../svnErrorHandler";
 import { tempSvnFs } from "../temp_svn_fs";
 import { Command } from "./command";
+import { ensureAiDisclosure } from "./generateCommitMessage";
 
 const MAX_CHARS_PER_SIDE = 8000;
 
@@ -68,6 +69,11 @@ export class ExplainConflict extends Command {
         return;
       }
 
+      // Whole file contents of all three conflict sides leave the machine —
+      // the strongest disclosure case of the AI features.
+      if (!(await ensureAiDisclosure(repository))) {
+        return;
+      }
       const ai = new AIProvider();
       const result = await window.withProgress(
         {

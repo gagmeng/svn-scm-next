@@ -34,7 +34,13 @@ class SvnTimelineItem extends TimelineItem {
     message: string,
     timestamp: number,
     id: string,
-    contextValue: string
+    contextValue: string,
+    /**
+     * The commit's full message. The item label carries only its first line,
+     * and a menu invocation passes just `(item, uri)` — no log entry — so
+     * "copy message" must read it from the item itself.
+     */
+    public readonly commitMessage: string
   ) {
     super(message, timestamp);
     this.id = id;
@@ -128,10 +134,10 @@ export class SvnTimelineProvider implements Disposable {
       ),
       commands.registerCommand(
         "svn.timeline.copyMessage",
-        async (_item: SvnTimelineItem, _uri: Uri, logEntry: ISvnLogEntry) => {
+        async (item: SvnTimelineItem) => {
           const clipboard = (env as any).clipboard;
           if (clipboard) {
-            await clipboard.writeText(logEntry.msg || "");
+            await clipboard.writeText(item.commitMessage || item.label || "");
           }
         }
       )
@@ -263,7 +269,8 @@ export class SvnTimelineProvider implements Disposable {
         label,
         date.getTime(),
         entry.revision,
-        "svn:file:commit"
+        "svn:file:commit",
+        entry.msg ?? ""
       );
 
       // Icon

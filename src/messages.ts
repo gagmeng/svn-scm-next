@@ -14,9 +14,15 @@ export function noChangesToCommit() {
 
 let panel: WebviewPanel | undefined;
 let callback: ((message: string) => void) | undefined;
-commands.registerCommand("svn.forceCommitMessageTest", (message: string) =>
-  callback?.(message)
-);
+// Test hook, registered only under SVN_TEST: in production builds this
+// command must not exist, otherwise any script could resolve an in-progress
+// commit dialog. `npm test` and the smoke runner both export SVN_TEST=1 into
+// the test host.
+if (process.env.SVN_TEST === "1") {
+  commands.registerCommand("svn.forceCommitMessageTest", (message: string) =>
+    callback?.(message)
+  );
+}
 
 export function dispose() {
   panel?.dispose();
@@ -115,12 +121,22 @@ export async function inputCommitMessage(
   promptNew: boolean = true,
   groups: readonly CommitGroup[] = []
 ): Promise<string | undefined> {
-  // Pre-fill from the commit template when the input box is empty.
+  // Pre-fill from the commit template when the input box is empty. Assigning
+  // the result unconditionally used to turn an empty box into `undefined`
+  // when no template is configured — indistinguishable from a cancel, so the
+  // "commit without a message" warning below was never reached.
+  let templateApplied = false;
   if (!message) {
-    message = await resolveCommitTemplate();
+    const template = await resolveCommitTemplate();
+    if (template !== undefined) {
+      message = template;
+      templateApplied = true;
+    }
   }
 
-  if (promptNew) {
+  // A template the user never saw must not be committed verbatim (the SCM
+  // input-box path never shows it): open the editor panel for review.
+  if (promptNew || templateApplied) {
     message = await showCommitInput(message, groups);
   }
 

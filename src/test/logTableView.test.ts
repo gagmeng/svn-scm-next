@@ -32,9 +32,20 @@ class FakeProvider {
     string | undefined
   >();
   public readonly onDidChangeLogData = this.onDidChangeLogDataEmitter.event;
+  public readonly onDidAddSourceEmitter = new EventEmitter<string>();
+  public readonly onDidAddSource = this.onDidAddSourceEmitter.event;
   public loadMoreCalls = 0;
   public reloadCalls = 0;
   public readonly sources: ILogSourceInfo[] = [];
+
+  /** The compare- revisions path needs this; the tests here never diff. */
+  getCachedLog(_key: string) {
+    return undefined;
+  }
+
+  cancelLoadAll(_key: string) {
+    // No walk is ever in flight in these tests.
+  }
 
   addSource(key: string, entries: ISvnLogEntry[] = [], isComplete = false) {
     this.data.set(key, { entries: [...entries], isComplete });
@@ -46,6 +57,7 @@ class FakeProvider {
       loaded: entries.length,
       isComplete
     });
+    this.onDidAddSourceEmitter.fire(key);
   }
 
   /** A commit lands in the repository after the source was cached. */

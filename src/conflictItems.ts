@@ -1,8 +1,10 @@
 import { l10n, QuickPickItem } from "vscode";
 
 // label 是 svn resolve --accept 需要的参数，说明单独本地化。
-export function getConflictPickOptions(): QuickPickItem[] {
-  return [
+export function getConflictPickOptions(
+  conflictKind?: "text" | "props" | "tree"
+): QuickPickItem[] {
+  const all: QuickPickItem[] = [
     { label: "base", description: l10n.t("Use the original BASE revision") },
     {
       label: "working",
@@ -27,4 +29,20 @@ export function getConflictPickOptions(): QuickPickItem[] {
       )
     }
   ];
+
+  // `mine-full`/`theirs-full` rewrite whole-file *content*; they are not
+  // meaningful answers to a property or tree conflict. `mine-conflict` and
+  // `theirs-conflict` pick one side of the conflicted thing itself, which for
+  // a tree conflict svn 1.10+ understands as the local/incoming structure.
+  if (conflictKind === "props" || conflictKind === "tree") {
+    return all.filter(
+      pick =>
+        pick.label === "working" ||
+        pick.label === "base" ||
+        pick.label === "mine-conflict" ||
+        pick.label === "theirs-conflict"
+    );
+  }
+
+  return all;
 }

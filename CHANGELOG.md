@@ -1,3 +1,36 @@
+## 2.26.1 (2026-12-16)
+
+### Bug Fixes
+
+* **Binary-safe revision restore** — restoring a file to an older revision no longer corrupts binary files (a PNG round-trip came back doubled in size), and a failed read/write no longer ends with a false "restored" notification.
+* **Locked files stay visible** — a server-side lock no longer hides the local modification from the Source Control view or drops its staging key; tree and property conflicts now enter the conflict flow instead of being silently filtered out.
+* **Cancel actually cancels** — escaping an input box or quick pick stops the operation everywhere (previously several flows continued); the merge retry only runs after an explicitly successful update.
+* **Correct target working copy** — actions on cached log entries resolve the active checkout and ask when several working copies share the URL; confirmation dialogs name the working-copy root, the relative path and the revision direction.
+* **Deleted-revision diffs** — diffing a revision that deleted a file now resolves the correct left side (the snapshot before deletion) instead of stepping one revision too far back.
+* **Log paging integrity** — a fresh page that does not join the cached one continuously no longer inherits the cached completeness flag; loading-only state posts no longer rebuild identical rows or reset the scroll position; the "load all" cancel button is driven by the provider's real state; a persistent compare-anchor bar with a visible exit and layered Escape handling replaces the invisible modal state.
+* **Advanced log search semantics** — author matches the exact name, the message filter is a substring match, and an empty result is distinguished from a failed query.
+* **Repository lock overview wording** — the scan scope is described as the working-copy tree (locks outside the checkout are not visible), matching what `svn status --show-updates` actually reports.
+* **Timeline context menus** — the four timeline commands are now contributed (previously unreachable) and "copy message" no longer receives an argument it cannot get from a menu invocation.
+* **Branch identity comparison** — percent-encoded branch names are decoded before comparison, so branches with spaces are correctly excluded from their own merge-info listing.
+* **AI commit message draft protection** — a single active request per repository plus request-ID and initial-value guards mean streaming can never overwrite text you typed; a non-empty draft offers replace/append/keep instead of silent replacement.
+* **AI error routing** — the "no staged changes" case is routed by a typed error code instead of matching English message substrings.
+* **Truncated vs empty diff** — the diff collector distinguishes the two, and an oversized staged diff is reported to you instead of being silently clipped.
+* **Inline blame attribution** — lines you inserted locally are shown as "not committed yet" instead of borrowing the neighbouring line's author: the neighbour-approximation drift compensation was replaced with an exact per-line map driven by document change events, so newline splits and block replacements map correctly and undoing an insertion restores the original attribution.
+* **Batch revert verification** — reverting editor-side changes checks the applyEdit and save results and reports failures instead of assuming success; unsaved changes are respected (captured before the edit, since applying the edit itself dirties the document).
+* **Throttle decorator** — a queued call now forwards its own arguments instead of reusing the in-flight call's, so a forced remote check is no longer silently downgraded.
+* **Configuration changes** — the SCM manager honours `affectsConfiguration` and recomputes checkout depth and the ignore list; repository removal and dispose no longer leak listeners.
+* **Test hooks gated** — `svn.forceCommitMessageTest` and `svn.repolog.getTableStateForTest` are only registered when `SVN_TEST=1`; production builds no longer expose a command that resolves an in-progress commit dialog.
+* **chardet is a runtime dependency** — moved from devDependencies so `npm install --omit=dev` no longer breaks the experimental detection path.
+* **Three hardcoded English titles** — "Copy URL at Current Revision", "Show log for path" and "Get lock for current file" now go through the NLS bundles (English + Chinese).
+* **34 new localized strings** — every string introduced by the fixes above exists in both the English and Chinese bundles.
+
+### Internal
+
+* jschardet's global tuning mutations are encapsulated in an explicitly named, documented configuration function.
+* Dead `uuid` override removed; the remaining security pins carry a documented justification.
+* The test runner enforces a minimum host version of 1.120 with a clear error instead of an opaque ESM loader failure deep in the first test file.
+
+
 ## 2.26.0 (2026-12-15)
 
 ### Features

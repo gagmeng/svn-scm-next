@@ -2,11 +2,13 @@
  * Line mapping for inline blame: map current editor lines back to the line
  * numbers of the last saved file (which is what cached blame describes).
  *
- * Every tracked document has `map[currentLine] = savedLine`. The map starts
- * as the identity over the pre-edit line count and is transformed on each
- * `onDidChangeTextDocument` event. `contentChanges` ranges are relative to the
- * document *before* the event, so changes of one event are applied from the
- * bottom up to keep the earlier coordinates valid.
+ * Every tracked document has `map[currentLine] = savedLine`, with `-1` for a
+ * line whose content was created by the unsaved edits themselves — such a
+ * line has no saved counterpart and must not borrow a neighboring line's
+ * author. The map starts as the identity over the pre-edit line count and is
+ * transformed on each `onDidChangeTextDocument` event. `contentChanges`
+ * ranges are relative to the document *before* the event, so changes of one
+ * event are applied from the bottom up to keep the earlier coordinates valid.
  */
 export interface LineChangeRange {
   start: { line: number; character: number };
@@ -56,9 +58,15 @@ function applySingle(map: number[], change: LineChange): number[] {
 
   let region: number[];
   if (startLine === endLine && !atDocumentEnd) {
-    // Editing within one line (or inserting newlines into it) keeps the line
-    // content's blame; any lines the edit splits off approximate to it too.
-    region = new Array<number>(insertedNewlines + 1).fill(first);
+    // Editing within one line keeps that line's blame. Lines the edit splits
+    // off are new content (-1) — attributing them to the original line's
+    // author showed uncommitted text as somebody else's commit.
+    // An insertion at column 0 pushes the line's content down, so the new
+    // lines come first and the old content lands on the last of them.
+    region =
+      change.range.start.character === 0 && insertedNewlines > 0
+        ? [...new Array<number>(insertedNewlines).fill(-1), first]
+        : [first, ...new Array<number>(insertedNewlines).fill(-1)];
   } else if (insertedNewlines === 0 && endLine > startLine) {
     // Removing newlines joins lines startLine..endLine into one line. If the
     // edit started mid-line, the original startLine's content leads the
@@ -69,11 +77,10 @@ function applySingle(map: number[], change: LineChange): number[] {
         ? []
         : [change.range.start.character > 0 ? first : last];
   } else {
-    // Insertion (possibly at EOF) or multi-line replacement: the first
-    // `insertedNewlines` lines are new content (approximate to the first
-    // replaced line); the final line still ends with the suffix of old
-    // endLine (or of the line preceding an EOF insertion).
-    region = new Array<number>(insertedNewlines).fill(first);
+    // Insertion (possibly at EOF) or multi-line replacement: lines born of
+    // the inserted text are new content (-1); the final line still ends with
+    // the suffix of old endLine (or of the line preceding an EOF insertion).
+    region = new Array<number>(insertedNewlines).fill(-1);
     if (!atDocumentEnd || insertedNewlines === 0) {
       region.push(last);
     } else {

@@ -1278,9 +1278,18 @@ export class Repository {
   }
 
   /**
-   * `svn log` with combined criteria: several `--search` patterns (ANDed by
-   * svn itself) plus an optional revision/date range. Streamed like
-   * `plainLogByTextStreaming` so the result document fills progressively.
+   * `svn log` with combined criteria: several search patterns plus an
+   * optional revision/date range. Streamed like `plainLogByTextStreaming` so
+   * the result document fills progressively.
+   *
+   * svn's `--search` chains OR — repeating it returns the *union* of the
+   * matches, not the intersection the UI promises. The first pattern goes
+   * out as `--search` and every following one as `--search-and`, which is
+   * the documented way to require all patterns at once (SVN 1.8+).
+   *
+   * Either way the match is cross-field server-side (author, message and
+   * changed paths all count), so callers needing field-precise semantics
+   * must post-filter structured output — see `logAdvancedXml`.
    */
   public async plainLogAdvancedStreaming(
     searches: string[],
@@ -1296,13 +1305,41 @@ export class Repository {
     if (limit && limit > 0) {
       args.push("-l", String(limit));
     }
-    for (const search of searches) {
-      args.push("--search", search);
-    }
+    searches.forEach((search, index) => {
+      args.push(index === 0 ? "--search" : "--search-and", search);
+    });
 
     const result = await this.exec(args, { onStdout, signal });
 
     return result.stdout;
+  }
+
+  /**
+   * The structured sibling of `plainLogAdvancedStreaming`: same server-side
+   * narrowing (ANDed patterns, optional range/limit), but parsed XML, so the
+   * caller can apply exact per-field semantics (author identity vs message
+   * keyword) that a cross-field `--search` cannot express.
+   */
+  public async logAdvancedXml(
+    searches: string[],
+    range: string | undefined,
+    signal?: AbortSignal,
+    limit?: number
+  ): Promise<ISvnLogEntry[]> {
+    const args = ["log", "--xml", "-v"];
+    if (range) {
+      args.push("-r", range);
+    }
+    if (limit && limit > 0) {
+      args.push("-l", String(limit));
+    }
+    searches.forEach((search, index) => {
+      args.push(index === 0 ? "--search" : "--search-and", search);
+    });
+
+    const result = await this.exec(args, { signal });
+
+    return parseSvnLog(result.stdout);
   }
 
   public async log(

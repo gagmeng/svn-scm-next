@@ -1,8 +1,65 @@
 import { Command } from "./command";
 import { window, Uri, commands, ProgressLocation, l10n } from "vscode";
+import { ISvnLogEntry } from "../common/types";
 import { Repository } from "../repository";
 import { tempSvnFs } from "../temp_svn_fs";
-import { StreamingTextDecoder } from "../encoding";
+
+/**
+ * Render parsed log entries in `svn log`'s plain-text shape, for the virtual
+ * result document.
+ *
+ * The advanced search no longer streams svn's own stdout: `--search` matches
+ * across author, message *and* changed paths, so the raw stream can list a
+ * commit whose author field never contained the author criterion at all.
+ * Filtering fields precisely requires the structured (XML) form, which is
+ * parsed as a whole and rendered here.
+ */
+export function renderPlainLog(entries: ISvnLogEntry[]): string {
+  const separator = "-".repeat(72);
+  const chunks: string[] = [];
+
+  for (const entry of entries) {
+    const msg = entry.msg ?? "";
+    const lineCount = msg.length === 0 ? 0 : msg.split(/\r?\n/).length;
+    chunks.push(
+      `${separator}\n` +
+        `r${entry.revision} | ${entry.author ?? ""} | ${entry.date ?? ""} | ` +
+        `${lineCount} ${lineCount === 1 ? "line" : "lines"}\n\n` +
+        msg
+    );
+  }
+
+  if (chunks.length === 0) {
+    return "";
+  }
+
+  return chunks.join("\n") + `\n${separator}\n`;
+}
+
+/**
+ * Field-precise filtering on top of the server-side prefilter.
+ *
+ * `svn log --search(-and)` matches author, message and changed paths as one
+ * bag; these rules are what the input boxes actually promise:
+ * author is an exact (case-insensitive) identity, the message keyword is a
+ * case-insensitive substring of the commit message only.
+ */
+export function matchesAdvancedCriteria(
+  entry: ISvnLogEntry,
+  author: string,
+  message: string
+): boolean {
+  if (author && (entry.author ?? "").toLowerCase() !== author.toLowerCase()) {
+    return false;
+  }
+  if (
+    message &&
+    !(entry.msg ?? "").toLowerCase().includes(message.toLowerCase())
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Parse a user-typed date or date range into an svn `-r` argument.
@@ -42,7 +99,7 @@ export class SearchLogAdvanced extends Command {
 
   public async execute(repository: Repository) {
     const author = await window.showInputBox({
-      prompt: l10n.t("Author (leave empty to skip)"),
+      prompt: l10n.t("Author, exact name (leave empty to skip)"),
       ignoreFocusOut: true
     });
     if (author === undefined) {
@@ -50,7 +107,7 @@ export class SearchLogAdvanced extends Command {
     }
 
     const text = await window.showInputBox({
-      prompt: l10n.t("Message keyword (leave empty to skip)"),
+      prompt: l10n.t("Message keyword, substring (leave empty to skip)"),
       ignoreFocusOut: true
     });
     if (text === undefined) {
@@ -108,21 +165,33 @@ export class SearchLogAdvanced extends Command {
         const controller = new AbortController();
         token.onCancellationRequested(() => controller.abort());
 
-        const decoder = new StreamingTextDecoder();
-
         try {
-          await repository.plainLogAdvancedStreaming(
+          const entries = await repository.logAdvancedXml(
             searches,
             range,
-            chunk => {
-              const content = decoder.write(chunk);
-              tempSvnFs.writeFile(uri, Buffer.from(content, "utf8"), {
-                create: true,
-                overwrite: true
-              });
-            },
             controller.signal
           );
+
+          // The server prefilter narrowed the volume; the field semantics
+          // (exact author, message substring) are applied precisely here.
+          const authorNeedle = author.trim();
+          const textNeedle = text.trim();
+          const matches = entries.filter(entry =>
+            matchesAdvancedCriteria(entry, authorNeedle, textNeedle)
+          );
+
+          const content = renderPlainLog(matches);
+          tempSvnFs.writeFile(uri, Buffer.from(content, "utf8"), {
+            create: true,
+            overwrite: true
+          });
+
+          // An empty document must not pose as a successful search: say so.
+          if (matches.length === 0) {
+            window.showInformationMessage(
+              l10n.t("No revisions match the search criteria.")
+            );
+          }
           return true;
         } catch (error) {
           if (controller.signal.aborted) {

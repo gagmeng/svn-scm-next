@@ -162,7 +162,22 @@ export function classifyStatuses(
       remoteChanges.push(status);
     }
 
+    // Conflicts must be recognised *before* the unchanged-item skip: a tree
+    // conflict commonly sits on an otherwise clean entry
+    // (`item=normal, props=none, tree-conflicted=true`) and a property
+    // conflict is `item=normal, props=conflicted`. Skipping or misclassifying
+    // either left svn blocking commits while the SCM view showed nothing.
+    const conflictKind: "text" | "props" | "tree" | undefined = status.wcStatus
+      .treeConflicted
+      ? "tree"
+      : status.status === Status.CONFLICTED
+        ? "text"
+        : status.props === Status.CONFLICTED
+          ? "props"
+          : undefined;
+
     if (
+      !conflictKind &&
       (status.status === Status.NORMAL || status.status === Status.NONE) &&
       (status.props === Status.NORMAL || status.props === Status.NONE) &&
       !status.changelist
@@ -180,9 +195,16 @@ export function classifyStatuses(
     const renameUri = status.rename
       ? Uri.file(path.join(workspaceRoot, status.rename))
       : undefined;
-    const resource = new Resource(uri, status.status, renameUri, status.props);
+    const resource = new Resource(
+      uri,
+      status.status,
+      renameUri,
+      status.props,
+      false,
+      conflictKind
+    );
 
-    if (status.status === Status.CONFLICTED) {
+    if (conflictKind) {
       conflicts.push(resource);
       continue;
     }

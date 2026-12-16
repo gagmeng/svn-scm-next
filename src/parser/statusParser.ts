@@ -17,11 +17,17 @@ function processEntry(
     return list;
   }
 
+  // `locked` must mean *only* a working-copy lock (needs `svn cleanup`).
+  // Folding `repos-status.lock` in here made classification treat a file
+  // locked by someone else as if the working copy itself were locked, and the
+  // entry — including its local modifications — vanished from the SCM view.
+  // The server-side lock stays available on `reposStatus` for decoration.
   const wcStatus: IWcStatus = {
-    locked:
-      (!!entry.wcStatus.wcLocked && entry.wcStatus.wcLocked === "true") ||
-      !!(entry.reposStatus && entry.reposStatus.lock),
-    switched: !!entry.wcStatus.switched && entry.wcStatus.switched === "true"
+    locked: !!entry.wcStatus.wcLocked && entry.wcStatus.wcLocked === "true",
+    switched: !!entry.wcStatus.switched && entry.wcStatus.switched === "true",
+    treeConflicted:
+      !!entry.wcStatus.treeConflicted &&
+      entry.wcStatus.treeConflicted === "true"
   };
 
   const r: IFileStatus = {
@@ -78,7 +84,10 @@ export async function parseStatusXml(content: string): Promise<IFileStatus[]> {
   return new Promise<IFileStatus[]>((resolve, reject) => {
     xml2js.parseString(content, xml2jsParseSettings, (err, result) => {
       if (err) {
-        reject();
+        // Reject with the actual error: a bare `reject()` left every XML
+        // parse failure indistinguishable from an empty status.
+        reject(err instanceof Error ? err : new Error(String(err)));
+        return;
       }
 
       const statusList: IFileStatus[] = xmlToStatus(result);

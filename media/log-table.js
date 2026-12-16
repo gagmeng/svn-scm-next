@@ -25,7 +25,10 @@
       loadAll: document.getElementById("loadAll"),
       loadMoreHint: document.getElementById("loadMoreHint"),
       loadSentinel: document.getElementById("loadSentinel"),
-      menu: document.getElementById("menu")
+      menu: document.getElementById("menu"),
+      compareBar: document.getElementById("compareBar"),
+      compareBarLabel: document.getElementById("compareBarLabel"),
+      compareBarClear: document.getElementById("compareBarClear")
     };
 
     // Mirrors the extension-side state message; kept whole so a redraw never
@@ -38,6 +41,7 @@
       baseRevision: undefined,
       isComplete: true,
       loading: false,
+      loadingAll: false,
       error: undefined
     };
 
@@ -653,38 +657,45 @@
           (revision, index) => String(rows[index].revision) === String(revision)
         );
       const isAppend = isPrefix && rows.length > drawnRevisions.length;
+      // A state that carries the *same* rows in the same order — typically a
+      // loading-flag flip while a request starts or ends — must not rebuild
+      // the body at all: rebuilding wiped the scroll position even though
+      // nothing the user is looking at had moved.
+      const isSame = isPrefix && rows.length === drawnRevisions.length;
 
-      if (!isAppend) {
-        el.commitsBody.textContent = "";
-        drawnRevisions = [];
-      }
-
-      const startIndex = isAppend ? drawnRevisions.length : 0;
-      const newMarkerIndex = markerIndex(rows, base);
-      if (isAppend) {
-        // BASE 此前画在表尾（已加载区间全在 BASE 之上）。追加的更早提交
-        // 可能落在 BASE 之下，标记就该上移；先移除旧标记再按新位置重画，
-        // 否则会出现两个 BASE。
-        const last = el.commitsBody.lastElementChild;
-        if (last && last.classList.contains("base-marker")) {
-          last.remove();
+      if (!isSame) {
+        if (!isAppend) {
+          el.commitsBody.textContent = "";
+          drawnRevisions = [];
         }
-      }
-      const markerAfterAppend =
-        newMarkerIndex !== -1 && newMarkerIndex >= startIndex;
 
-      for (let index = startIndex; index < rows.length; index++) {
-        if (markerAfterAppend && index === newMarkerIndex) {
+        const startIndex = isAppend ? drawnRevisions.length : 0;
+        const newMarkerIndex = markerIndex(rows, base);
+        if (isAppend) {
+          // BASE 此前画在表尾（已加载区间全在 BASE 之上）。追加的更早提交
+          // 可能落在 BASE 之下，标记就该上移；先移除旧标记再按新位置重画，
+          // 否则会出现两个 BASE。
+          const last = el.commitsBody.lastElementChild;
+          if (last && last.classList.contains("base-marker")) {
+            last.remove();
+          }
+        }
+        const markerAfterAppend =
+          newMarkerIndex !== -1 && newMarkerIndex >= startIndex;
+
+        for (let index = startIndex; index < rows.length; index++) {
+          if (markerAfterAppend && index === newMarkerIndex) {
+            el.commitsBody.appendChild(baseMarkerRow(base));
+          }
+          el.commitsBody.appendChild(rowFor(rows[index]));
+        }
+        // BASE 位于全部新增行之后（本页每条都在 BASE 之上）。
+        if (markerAfterAppend && newMarkerIndex === rows.length) {
           el.commitsBody.appendChild(baseMarkerRow(base));
         }
-        el.commitsBody.appendChild(rowFor(rows[index]));
-      }
-      // BASE 位于全部新增行之后（本页每条都在 BASE 之上）。
-      if (markerAfterAppend && newMarkerIndex === rows.length) {
-        el.commitsBody.appendChild(baseMarkerRow(base));
-      }
 
-      drawnRevisions = rows.map(row => row.revision);
+        drawnRevisions = rows.map(row => row.revision);
+      }
 
       const headers = el.commitsTable.querySelectorAll("thead th");
       headers.forEach(function (th) {
@@ -702,10 +713,10 @@
         }
       });
 
-      // Appending a page must not jump the list back to the top: the user is
-      // at the bottom, reading the end. Any other redraw (a new source, a
-      // refresh, a filter) belongs at the top.
-      el.commits.scrollTop = isAppend ? previousScrollTop : 0;
+      // Appending a page (or redrawing unchanged rows) must not jump the list
+      // back to the top: the user is at the bottom, reading the end. Any other
+      // redraw (a new source, a refresh, a filter) belongs at the top.
+      el.commits.scrollTop = isAppend || isSame ? previousScrollTop : 0;
 
       lastRenderKey = state.activeKey;
       lastRenderFirst = rows[0].revision;
@@ -824,8 +835,21 @@
      * page. While one runs, the footer button flips to a cancel action; the
      * flag is cleared by the next state message (the walk finished, failed,
      * or the cancellation landed).
+     *
+     * Only a *latch* for the click-to-first-state round trip: the walk itself
+     * is owned by the provider and reported in `state.loadingAll`, which is
+     * what survives switching to another source and back.
      */
     let loadingAll = false;
+
+    /**
+     * A cancellable "load all" walk is running for the active source — either
+     * the provider says so (`state.loadingAll`) or this page just sent the
+     * request and the first acknowledging state has not arrived yet.
+     */
+    function isWalkRunning() {
+      return Boolean(state.loadingAll) || (loadingAll && state.loading);
+    }
 
     /**
      * Whether another page can be requested right now.
@@ -887,7 +911,9 @@
       // tree without page boundaries. Hidden while a *paging* request is in
       // flight, since the request it would send is the same one already
       // running — but while the walk itself runs it becomes the cancel action.
-      if (loadingAll && state.loading) {
+      // `isWalkRunning` reads the provider-owned flag, so the cancel action is
+      // still there after switching to another source and back mid-walk.
+      if (isWalkRunning()) {
         el.loadAll.hidden = false;
         el.loadAll.disabled = false;
         el.loadAll.textContent = S.cancelLoading;
@@ -907,6 +933,7 @@
       renderCommits();
       renderFiles();
       renderFooter();
+      renderCompareBar();
     }
 
     let menuAnchor;
@@ -999,12 +1026,44 @@
     function toggleCompareFrom(revision) {
       compareFrom = compareFrom === revision ? undefined : revision;
       applyCommitSelection();
+      renderCompareBar();
     }
+
+    /**
+     * The persistent "comparing from rN ×" bar.
+     *
+     * The anchor used to exist only as a marker on its row: filtering the
+     * list or scrolling it out of the virtual window left an invisible mode
+     * active, so the next plain click compared against a revision the user
+     * could not see and had no way to cancel. The bar is outside the list,
+     * so the mode is visible — and exitable — no matter what the rows show.
+     */
+    function renderCompareBar() {
+      const active = compareFrom !== undefined;
+      el.compareBar.hidden = !active;
+      if (!active) {
+        return;
+      }
+      const visible = visibleEntries().some(function (row) {
+        return row.revision === compareFrom;
+      });
+      el.compareBarLabel.textContent =
+        S.compareFromLabel.replace("{0}", compareFrom) +
+        (visible ? "" : " — " + S.compareAnchorFiltered);
+    }
+
+    el.compareBarClear.addEventListener("click", function () {
+      compareFrom = undefined;
+      applyCommitSelection();
+      renderCompareBar();
+      el.commitsTable.focus({ preventScroll: true });
+    });
 
     function runCompare(from, to) {
       const bounds = revisionBounds(from, to);
       compareFrom = undefined;
       applyCommitSelection();
+      renderCompareBar();
       runAction("compareRevisions", { revision: bounds.to, from: bounds.from });
     }
 
@@ -1126,6 +1185,8 @@
       // it (see renderFooter), or an in-view sentinel would page through the
       // whole history while the table shows "no matches".
       renderFooter();
+      // The compare anchor may have just left the visible rows; say so.
+      renderCompareBar();
     });
 
     el.retry.addEventListener("click", function () {
@@ -1143,9 +1204,10 @@
     });
 
     el.loadAll.addEventListener("click", function () {
-      if (loadingAll) {
+      if (isWalkRunning()) {
         // The walk is running: this press is the cancel action. Harmless if
         // the walk just finished — the provider has no controller to abort.
+        loadingAll = false;
         post("cancelLoadAll");
         return;
       }
@@ -1532,9 +1594,16 @@
 
     window.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
+        // Layered exit: menu first, then the temporary panes, then compare
+        // mode — one press peels one layer, never several at once.
         if (el.menu.classList.contains("open")) closeMenu();
         else if (document.body.classList.contains("show-files")) {showFiles(false);el.commitsTable.focus();}
         else if (document.body.classList.contains("searching")) {showSearch(false);el.find.focus();}
+        else if (compareFrom !== undefined) {
+          compareFrom = undefined;
+          applyCommitSelection();
+          renderCompareBar();
+        }
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f" && !el.filter.disabled) {
         event.preventDefault();
         showSearch(true);

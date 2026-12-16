@@ -32,6 +32,14 @@ class FolderNode extends TreeItem {
 }
 
 class IncomingChangeItem extends TreeItem {
+  /**
+   * The remote change kind (`modified`/`added`/`deleted`). Context-menu
+   * commands receive this TreeItem as their argument and need the type to
+   * rebuild a proper `Resource`; without it they silently fell back to the
+   * active editor's file.
+   */
+  public readonly type: string;
+
   constructor(
     uri: Uri,
     type: string,
@@ -42,6 +50,7 @@ class IncomingChangeItem extends TreeItem {
     showPath: boolean = false
   ) {
     super(path.basename(uri.fsPath), TreeItemCollapsibleState.None);
+    this.type = type;
     const relative = path.relative(repo.workspaceRoot, uri.fsPath);
     if (showPath)
       this.description =
@@ -79,7 +88,27 @@ class IncomingChangeItem extends TreeItem {
   }
 }
 
-type TreeElement = FolderNode | IncomingChangeItem;
+/** Top-level warning row shown when a repository's remote scan failed. */
+class ScanErrorItem extends TreeItem {
+  constructor(root: string, message: string) {
+    super(
+      l10n.t("Remote check failed: {0}", path.basename(root)),
+      TreeItemCollapsibleState.None
+    );
+    this.tooltip = l10n.t(
+      "{0}\nThe visible list is stale. Click to retry.",
+      message
+    );
+    this.iconPath = new ThemeIcon("warning");
+    this.contextValue = "incomingScanError";
+    this.command = {
+      command: "svn.incomingChanges.refresh",
+      title: l10n.t("Retry")
+    };
+  }
+}
+
+type TreeElement = FolderNode | IncomingChangeItem | ScanErrorItem;
 
 // --- Provider ---
 
@@ -92,40 +121,78 @@ export class IncomingChangesProvider
 
   private disposables: Disposable[] = [];
 
+  /** Per-repository scan failures, shown as warning rows until the next scan. */
+  private scanErrors = new Map<string, string>();
+
+  /**
+   * In-memory tree/list preference. The previous implementation wrote it to
+   * the *global* settings file on every toggle, silently changing the layout
+   * in every other window of the same user.
+   */
+  private treeViewMode: boolean;
+
   constructor(private sourceControlManager: SourceControlManager) {
+    this.treeViewMode = workspace
+      .getConfiguration("svn")
+      .get<boolean>("incomingChanges.treeView", true);
+
     this.disposables.push(
       window.registerTreeDataProvider("incomingChanges", this),
       commands.registerCommand("svn.incomingChanges.refresh", () =>
-        this.refresh()
+        this.refresh().catch(error =>
+          console.warn("SVN: manual incoming-changes refresh failed", error)
+        )
       ),
       commands.registerCommand("svn.incomingChanges.toggleView", () =>
         this.toggleViewMode()
       )
     );
 
+    // Status/open/close events already carry fresh data — repaint only.
+    // A forced remote re-scan belongs exclusively to the explicit command.
     this.disposables.push(
-      sourceControlManager.onDidChangeStatusRepository(() => this.refresh()),
-      sourceControlManager.onDidOpenRepository(() => this.refresh()),
-      sourceControlManager.onDidCloseRepository(() => this.refresh())
+      sourceControlManager.onDidChangeStatusRepository(() => this.repaint()),
+      sourceControlManager.onDidOpenRepository(() => this.repaint()),
+      sourceControlManager.onDidCloseRepository(() => this.repaint())
     );
   }
 
   private get isTreeView(): boolean {
-    return workspace
-      .getConfiguration("svn")
-      .get<boolean>("incomingChanges.treeView", true);
+    return this.treeViewMode;
   }
 
-  private async toggleViewMode() {
-    const current = this.isTreeView;
-    await workspace
-      .getConfiguration("svn")
-      .update("incomingChanges.treeView", !current, true);
+  private toggleViewMode() {
+    this.treeViewMode = !this.treeViewMode;
+    this.repaint();
+  }
+
+  /** Repaint with the data already collected; performs no network traffic. */
+  repaint(): void {
     this._onDidChangeTreeData.fire(undefined);
   }
 
-  refresh(): void {
-    this._onDidChangeTreeData.fire(undefined);
+  /**
+   * Manual refresh: force every open repository to re-scan remote changes and
+   * wait for it. Failures are surfaced as warning rows instead of silently
+   * presenting the stale list as current.
+   */
+  async refresh(): Promise<void> {
+    this.scanErrors.clear();
+
+    await Promise.all(
+      this.sourceControlManager.openRepositories.map(async repo => {
+        try {
+          await repo.repository.refreshRemoteChangesNow();
+        } catch (error) {
+          this.scanErrors.set(
+            repo.repository.root,
+            error instanceof Error ? error.message : String(error)
+          );
+        }
+      })
+    );
+
+    this.repaint();
   }
 
   getTreeItem(element: TreeElement): TreeItem {
@@ -157,20 +224,37 @@ export class IncomingChangesProvider
   }
 
   async getChildren(element?: TreeElement): Promise<TreeElement[]> {
+    // Scan failures surface at the root even when nothing else is visible:
+    // an empty view must never be indistinguishable from "nothing incoming".
+    const errorItems: ScanErrorItem[] = [];
+    if (!element) {
+      for (const [root, message] of this.scanErrors) {
+        errorItems.push(new ScanErrorItem(root, message));
+      }
+    }
+
     const allStatuses = this.getAllStatuses();
     if (allStatuses.length === 0) {
-      return [];
+      return errorItems;
     }
+
+    // With several working copies open, two repos can contribute the same
+    // relative path (`src/a.ts` twice). Always show the owning directory in
+    // that case so identical names stay distinguishable.
+    const multipleRepos = this.sourceControlManager.openRepositories.length > 1;
 
     // Flat list mode
     if (!this.isTreeView) {
       if (element) {
         return [];
       }
-      return allStatuses.map(s => {
-        const uri = Uri.file(path.join(s.repo.workspaceRoot, s.relPath));
-        return new IncomingChangeItem(uri, s.type, s.repo, true);
-      });
+      return [
+        ...errorItems,
+        ...allStatuses.map(s => {
+          const uri = Uri.file(path.join(s.repo.workspaceRoot, s.relPath));
+          return new IncomingChangeItem(uri, s.type, s.repo, true);
+        })
+      ];
     }
 
     // Tree mode: build folder hierarchy
@@ -203,7 +287,7 @@ export class IncomingChangesProvider
       }
     }
 
-    const items: TreeElement[] = [];
+    const items: TreeElement[] = [...errorItems];
 
     // Add folder nodes (sorted)
     for (const folderName of Array.from(folderNames).sort()) {
@@ -214,7 +298,7 @@ export class IncomingChangesProvider
     // Add file nodes
     for (const s of directFiles) {
       const uri = Uri.file(path.join(s.repo.workspaceRoot, s.relPath));
-      items.push(new IncomingChangeItem(uri, s.type, s.repo));
+      items.push(new IncomingChangeItem(uri, s.type, s.repo, multipleRepos));
     }
 
     return items;

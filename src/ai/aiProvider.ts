@@ -24,6 +24,19 @@ const DEFAULT_PROMPT =
   "Output ONLY the plain text commit message. Do NOT use markdown formatting, code blocks, or any wrapping:{history}\n\n{diff}";
 
 /**
+ * Typed error for "nothing staged". Callers route on the class, not on an
+ * English substring of a localized message — under a non-English locale the
+ * substring never matches and the user got a generic "failed, retry" instead
+ * of being told to stage files.
+ */
+export class NoStagedChangesError extends Error {
+  readonly code = "no-staged-changes";
+  constructor() {
+    super(l10n.t("No staged changes to generate commit message from."));
+  }
+}
+
+/**
  * Build the prompt from the configured template. `{history}` is optional in
  * custom templates: when it is absent the style examples are appended so the
  * feature still works for templates written before it existed.
@@ -168,9 +181,7 @@ export class AIProvider {
     );
 
     if (!diff || diff.trim().length === 0) {
-      throw new Error(
-        l10n.t("No staged changes to generate commit message from.")
-      );
+      throw new NoStagedChangesError();
     }
 
     if (models.length === 0) {

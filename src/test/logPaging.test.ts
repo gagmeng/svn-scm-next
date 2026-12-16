@@ -39,6 +39,7 @@ suite("日志请求失败与重试", () => {
     };
     // 宿主已经注册同名命令，只注入独立缓存和事件，不重复注册全局 UI。
     const changes = new EventEmitter<string | undefined>();
+    const added = new EventEmitter<string>();
     const provider: RepoLogProvider = Object.assign(
       Object.create(RepoLogProvider.prototype),
       {
@@ -50,7 +51,9 @@ suite("日志请求失败与重试", () => {
         loadAllControllers: new Map(),
         _onDidChangeTreeData: new EventEmitter(),
         _onDidChangeLogData: changes,
-        onDidChangeLogData: changes.event
+        onDidChangeLogData: changes.event,
+        _onDidAddSource: added,
+        onDidAddSource: added.event
       }
     );
     return { provider, cached, requests };

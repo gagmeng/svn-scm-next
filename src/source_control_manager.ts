@@ -131,7 +131,20 @@ export class SourceControlManager implements IDisposable {
   private onDidChangeConfiguration(): void {
     const enabled = configuration.get<boolean>("enabled") === true;
 
-    this.maxDepth = configuration.get<number>("multipleFolders.depth", 0);
+    // Recompute the discovery inputs as one snapshot. Previously depth was
+    // re-read on *every* configuration event while the enable flag and ignore
+    // list were only applied inside `enable()`: touching an unrelated setting
+    // could activate deep scanning with `multipleFolders.enabled` still off.
+    const multipleFolders = configuration.get<boolean>(
+      "multipleFolders.enabled",
+      false
+    );
+    this.maxDepth = multipleFolders
+      ? configuration.get<number>("multipleFolders.depth", 0)
+      : 0;
+    this.ignoreList = multipleFolders
+      ? configuration.get("multipleFolders.ignore", [])
+      : [];
 
     if (enabled === this.enabled) {
       return;
@@ -252,16 +265,31 @@ export class SourceControlManager implements IDisposable {
       folder => !this.getOpenRepository(folder.uri)
     );
 
-    const openRepositoriesToDispose = removed
-      .map(folder => this.getOpenRepository(folder.uri.fsPath))
-      .filter(repository => !!repository)
-      .filter(
-        repository =>
-          !(workspace.workspaceFolders || []).some(f =>
-            // Plain startsWith would treat "C:\wc2" as inside "C:\wc".
-            isDescendant(f.uri.fsPath, repository!.repository.workspaceRoot)
-          )
-      ) as IOpenRepository[];
+    // Dispose *every* repository whose root lives inside a removed folder.
+    // The old code reverse-looked-up a single repository per removed folder:
+    // checkouts nested deeper inside it (e.g. a parent folder holding two
+    // independent checkouts) stayed open forever — watchers, polling and
+    // batch operations kept targeting working copies the user had removed.
+    const remainingRoots = (workspace.workspaceFolders || []).map(f =>
+      normalizePath(f.uri.fsPath)
+    );
+    const removedRoots = removed.map(f => normalizePath(f.uri.fsPath));
+
+    const openRepositoriesToDispose = this.openRepositories.filter(open => {
+      const root = normalizePath(open.repository.workspaceRoot);
+
+      const wasRemoved = removedRoots.some(
+        removedRoot => root === removedRoot || isDescendant(removedRoot, root)
+      );
+      if (!wasRemoved) {
+        return false;
+      }
+
+      // Keep it when another workspace folder still references the checkout.
+      return !remainingRoots.some(
+        remaining => root === remaining || isDescendant(remaining, root)
+      );
+    });
 
     possibleRepositoryFolders.forEach(p =>
       this.tryOpenRepository(p.uri.fsPath)

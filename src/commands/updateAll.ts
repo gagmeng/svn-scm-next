@@ -2,6 +2,7 @@ import { l10n, window } from "vscode";
 import { Command } from "./command";
 import { SourceControlManager } from "../source_control_manager";
 import { commands } from "vscode";
+import { configuration } from "../helpers/configuration";
 
 export class UpdateAll extends Command {
   constructor() {
@@ -21,22 +22,36 @@ export class UpdateAll extends Command {
       return;
     }
 
+    // Same externals policy as the single-repository `svn.update`: passing
+    // nothing used the method's own default (`false`) and silently updated
+    // external checkouts the per-repo command would have skipped.
+    const ignoreExternals = configuration.get<boolean>(
+      "update.ignoreExternals",
+      false
+    );
+
     const results: Array<{ root: string; success: boolean; message: string }> =
       [];
 
     for (const repository of repositories) {
       try {
-        const result = await repository.updateRevision();
+        const result = await repository.updateRevision(ignoreExternals, true);
         results.push({
           root: repository.root,
           success: true,
           message: result
         });
       } catch (error: unknown) {
+        // A user-cancelled update is neither a success nor a failure of svn;
+        // report it as its own outcome so the summary does not mislead.
+        const cancelled =
+          typeof error === "object" &&
+          error !== null &&
+          (error as { svnErrorCode?: string }).svnErrorCode === "ECANCELLED";
         results.push({
           root: repository.root,
           success: false,
-          message: String(error)
+          message: cancelled ? l10n.t("Update cancelled.") : String(error)
         });
       }
     }

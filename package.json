@@ -2,7 +2,7 @@
   "name": "svn-scm-next",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "2.26.0",
+  "version": "2.26.1",
   "publisher": "gagmeng",
   "engines": {
     "vscode": "^1.120.0"
@@ -11,8 +11,7 @@
   "l10n": "./l10n",
   "enabledApiProposals": [
     "scmHistoryProvider",
-    "contribSourceControlHistoryTitleMenu",
-    "timeline"
+    "contribSourceControlHistoryTitleMenu"
   ],
   "icon": "images/subversion.png",
   "homepage": "https://github.com/gagmeng/svn-scm-next/blob/master/README.md",
@@ -57,6 +56,7 @@
   },
   "dependencies": {
     "@vscode/iconv-lite-umd": "^0.7.1",
+    "chardet": "^2.1.0",
     "jschardet": "^3.0.0"
   },
   "devDependencies": {
@@ -73,7 +73,6 @@
     "@typescript-eslint/eslint-plugin": "^8.30.0",
     "@typescript-eslint/parser": "^8.30.0",
     "@vscode/test-electron": "^3.1.0",
-    "chardet": "^2.1.0",
     "dayjs": "^1.11.13",
     "decache": "^4.6.2",
     "eslint": "^9.24.0",
@@ -97,12 +96,12 @@
     "webpack-cli": "^6.0.0",
     "xml2js": "^0.6.2"
   },
+  "//overrides": "Security pins for transitive deps whose required ranges lag behind fixed releases: serialize-javascript (mocha asks ^6, pinned to ^7), diff (mocha asks ^7, pinned to ^8), ip-address + socks (npm's bundled chain). Do not remove without checking `npm audit`; uuid was dropped because nothing in the tree depends on it.",
   "overrides": {
     "diff": "^8.0.2",
     "ip-address": "^10.1.1",
     "serialize-javascript": "^7.0.0",
-    "socks": "^2.8.9",
-    "uuid": "^14.0.0"
+    "socks": "^2.8.9"
   },
   "config": {
     "commitizen": {
@@ -198,7 +197,7 @@
       },
       {
         "command": "svn.copyPermalink",
-        "title": "Copy URL at Current Revision",
+        "title": "%command.svn.copyPermalink.title%",
         "category": "SVN"
       },
       {
@@ -383,12 +382,12 @@
       },
       {
         "command": "svn.repolog.showPathLog",
-        "title": "Show log for path",
+        "title": "%command.svn.repolog.showPathLog.title%",
         "category": "SVN"
       },
       {
         "command": "svn.lock",
-        "title": "Get lock for current file",
+        "title": "%command.svn.lock.title%",
         "category": "SVN"
       },
       {
@@ -656,6 +655,26 @@
         "title": "%command.svn.explainConflict.title%",
         "category": "SVN",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "svn.timeline.openDiff",
+        "title": "%command.svn.timeline.openDiff.title%",
+        "category": "SVN"
+      },
+      {
+        "command": "svn.timeline.openFileRemote",
+        "title": "%command.svn.timeline.openFileRemote.title%",
+        "category": "SVN"
+      },
+      {
+        "command": "svn.timeline.copyRevision",
+        "title": "%command.svn.timeline.copyRevision.title%",
+        "category": "SVN"
+      },
+      {
+        "command": "svn.timeline.copyMessage",
+        "title": "%command.svn.timeline.copyMessage.title%",
+        "category": "SVN"
       }
     ],
     "menus": {
@@ -927,6 +946,22 @@
         {
           "command": "svn.editExternals",
           "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.timeline.openDiff",
+          "when": "false"
+        },
+        {
+          "command": "svn.timeline.openFileRemote",
+          "when": "false"
+        },
+        {
+          "command": "svn.timeline.copyRevision",
+          "when": "false"
+        },
+        {
+          "command": "svn.timeline.copyMessage",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -1321,6 +1356,28 @@
           "command": "svn.manageLocks",
           "group": "svn@3",
           "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && resourceScheme == file"
+        }
+      ],
+      "timeline/item/context": [
+        {
+          "command": "svn.timeline.openDiff",
+          "when": "timelineItem =~ /svn:file:commit/",
+          "group": "1_modification@1"
+        },
+        {
+          "command": "svn.timeline.openFileRemote",
+          "when": "timelineItem =~ /svn:file:commit/",
+          "group": "2_open@1"
+        },
+        {
+          "command": "svn.timeline.copyRevision",
+          "when": "timelineItem =~ /svn:file:commit/",
+          "group": "9_copy@1"
+        },
+        {
+          "command": "svn.timeline.copyMessage",
+          "when": "timelineItem =~ /svn:file:commit/",
+          "group": "9_copy@2"
         }
       ]
     },

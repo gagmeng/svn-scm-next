@@ -35,6 +35,13 @@ export interface IRemoteRepository {
   show(filePath: string | Uri, revision?: string): Promise<string>;
 
   /**
+   * Raw bytes of the file at `revision` (`svn cat`, undecoded). Only this
+   * form is safe to write back to disk — the string variant round-trips
+   * through encoding detection and corrupts binary and non-UTF-8 content.
+   */
+  showBuffer(filePath: string | Uri, revision?: string): Promise<Buffer>;
+
+  /**
    * The unified patch between two revisions (`svn diff -r FROM:TO`).
    *
    * The log window's "compare selected revisions" shows this: one patch for
@@ -90,6 +97,13 @@ export class RemoteRepository implements IRemoteRepository {
     revision?: string
   ): Promise<string> {
     return this.repo.show(filePath, revision);
+  }
+
+  public async showBuffer(
+    filePath: string | Uri,
+    revision?: string
+  ): Promise<Buffer> {
+    return this.repo.showBuffer(filePath, revision);
   }
 
   public async diffRange(

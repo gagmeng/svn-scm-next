@@ -58,13 +58,20 @@ function _throttle(
 ): (this: any, ...args: any[]) => any {
   const currentKey = `$throttle$current$${key}`;
   const nextKey = `$throttle$next$${key}`;
+  const nextArgsKey = `$throttle$nextArgs$${key}`;
 
   const trigger = function (this: any, ...args: any[]): any {
     if (this[nextKey]) {
+      // A call is already queued: it must run with the *newest* arguments,
+      // not the ones of whoever queued first. Otherwise e.g.
+      // `updateModelState(true)` collapsing into a queued `(false)` run
+      // silently dropped the requested remote check.
+      this[nextArgsKey] = args;
       return this[nextKey];
     }
 
     if (this[currentKey]) {
+      this[nextArgsKey] = args;
       // Settle on both outcomes: if the in-flight call rejected, `nextKey`
       // must not stay a permanently rejected promise, or every later call
       // would return that same rejection and the throttled method would never
@@ -72,11 +79,15 @@ function _throttle(
       const queue: any = (this[nextKey] = done(this[currentKey]).then(
         () => {
           this[nextKey] = undefined;
-          return trigger.apply(this, args);
+          const latestArgs = this[nextArgsKey];
+          this[nextArgsKey] = undefined;
+          return trigger.apply(this, latestArgs);
         },
         () => {
           this[nextKey] = undefined;
-          return trigger.apply(this, args);
+          const latestArgs = this[nextArgsKey];
+          this[nextArgsKey] = undefined;
+          return trigger.apply(this, latestArgs);
         }
       ));
 

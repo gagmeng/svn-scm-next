@@ -35,6 +35,13 @@ export interface ITableState {
   readonly baseRevision: number | undefined;
   readonly isComplete: boolean;
   readonly loading: boolean;
+  /**
+   * A "load all" walk is running for the active source and can be cancelled.
+   * Owned by the provider (which holds the AbortController), so the cancel
+   * button survives switching away and back — a local "which button was
+   * pressed" flag cannot.
+   */
+  readonly loadingAll: boolean;
   readonly error: string | undefined;
   readonly retryAction?: LogAction;
 }
@@ -93,7 +100,18 @@ export class LogTableController implements Disposable {
     private readonly post: (state: ITableState) => void
   ) {
     this.disposables.push(
-      provider.onDidChangeLogData(key => this.onLogDataChanged(key))
+      provider.onDidChangeLogData(key => this.onLogDataChanged(key)),
+      // A user action explicitly targeted a source (added it, or asked for
+      // the log of a path whose source existed): follow it. Without this the
+      // command only changed the cache and the view kept showing whatever
+      // was selected before.
+      provider.onDidAddSource(key => {
+        if (this.disposed || !this.provider.getPage(key)) {
+          return;
+        }
+        this.select(key);
+        void this.ensureEntries();
+      })
     );
   }
 
@@ -429,6 +447,7 @@ export class LogTableController implements Disposable {
           : undefined,
       isComplete: page?.isComplete ?? true,
       loading,
+      loadingAll: !!page?.loadingAll,
       error: failure?.message,
       retryAction: failure?.action
     };

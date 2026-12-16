@@ -152,5 +152,12 @@
   "command.svn.showMergeInfo.title": "显示合并信息…",
   "command.svn.generateChangelog.title": "生成变更日志 (AI)",
   "command.svn.explainConflict.title": "解释冲突 (AI)",
-  "command.svn.repolog.blameAtRevision.title": "查看该版本的 blame"
+  "command.svn.repolog.blameAtRevision.title": "查看该版本的 blame",
+  "command.svn.timeline.openDiff.title": "显示更改",
+  "command.svn.timeline.openFileRemote.title": "打开此版本的文件",
+  "command.svn.timeline.copyRevision.title": "复制版本号",
+  "command.svn.timeline.copyMessage.title": "复制提交说明",
+  "command.svn.copyPermalink.title": "复制当前版本的 URL",
+  "command.svn.repolog.showPathLog.title": "显示路径日志",
+  "command.svn.lock.title": "锁定当前文件"
 }

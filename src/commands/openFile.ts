@@ -17,7 +17,11 @@ export class OpenFile extends Command {
   }
 
   public async execute(
-    arg?: Resource | Uri | { uri: Uri; type: string },
+    arg?:
+      | Resource
+      | Uri
+      | { uri: Uri; type: string }
+      | { resourceUri?: unknown; type?: unknown },
     ...resourceStates: SourceControlResourceState[]
   ) {
     const preserveFocus = arg instanceof Resource;
@@ -45,14 +49,19 @@ export class OpenFile extends Command {
       );
 
       uris = [resource.resourceUri];
+    } else if (
+      arg &&
+      !(arg instanceof Resource) &&
+      "resourceUri" in arg &&
+      arg.resourceUri instanceof Uri
+    ) {
+      // Tree items (Incoming Changes view context menu) carry `resourceUri`.
+      uris = [arg.resourceUri];
     } else {
-      const resource = arg;
-
-      if (!(resource instanceof Resource)) {
-        // can happen when called from a keybinding
-        // TODO(@JohnstonCode) fix this
-        // resource = this.getSCMResource();
-      }
+      // can happen when called from a keybinding
+      // TODO(@JohnstonCode) fix this
+      // resource = this.getSCMResource();
+      const resource = arg instanceof Resource ? arg : undefined;
 
       if (resource) {
         uris = [
