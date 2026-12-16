@@ -98,21 +98,7 @@ Colored status letters in the SCM view and explorer/editor tabs, consistent with
 - **SCM View** — Shows colored status letters (M, A, D, C, etc.) instead of SVG icons
 - **Explorer & Editor Tabs** — File decoration badges show SVN status with colors
 
-### 7. SCM Graph Integration
-
-Integrated with VS Code's built-in **Source Control Graph** view. Commit history is displayed directly in the SCM sidebar with full diff support.
-
-### 8. Timeline Integration
-
-File history is displayed in VS Code's native **Timeline** panel (Explorer sidebar). Right-click any SVN-managed file and select "Open Timeline" to view its commit history with:
-
-- **Auto-follow editor** — Timeline automatically updates when switching files
-- **Pagination** — Built-in scroll-to-load-more support
-- **Diff viewing** — Click any commit to open a diff view
-- **Markdown tooltips** — Rich hover information with author, date, message, and file stats
-- **Context menu** — Open specific revision, copy revision number, copy message
-
-### 9. Incoming Changes View
+### 7. Incoming Changes View
 
 Remote changes are shown in a dedicated **Incoming Changes** tree view under the SCM sidebar (instead of an SCM resource group), with:
 
@@ -120,7 +106,7 @@ Remote changes are shown in a dedicated **Incoming Changes** tree view under the
 - **Pull individual files** — Update selected incoming changes without a full `svn update`
 - **Refresh** — Manually refresh incoming changes
 
-### 10. Shelve / Unshelve (SVN 1.10+)
+### 8. Shelve / Unshelve (SVN 1.10+)
 
 Shelve your working copy changes and restore them later, similar to Git's stash.
 
@@ -132,7 +118,7 @@ Shelve your working copy changes and restore them later, similar to Git's stash.
 
 **Requirements:** SVN 1.10 or later. Commands are hidden automatically on older versions.
 
-### 11. Commit Template
+### 9. Commit Template
 
 Pre-fill the commit message input box with a template when it's empty.
 
@@ -141,7 +127,7 @@ Pre-fill the commit message input box with a template when it's empty.
 - Inline text: `"fix: "` or `"[JIRA-123] "`
 - File reference: `"file:///C:/templates/commit-template.txt"`
 
-### 12. Pre-commit Checks
+### 10. Pre-commit Checks
 
 The `preCommit` hook can now **abort** a commit. If the hook command exits with a non-zero code, the commit is cancelled and the hook output is shown as an error.
 
@@ -155,14 +141,14 @@ The `preCommit` hook can now **abort** a commit. If the hook command exits with 
 ]
 ```
 
-### 13. Working Copy Health Check
+### 11. Working Copy Health Check
 
 The status bar now shows warnings when the working copy needs attention:
 
 - **Need cleanup** — Click to run `svn cleanup`
 - **Incomplete** — Click to run `svn update` and finish checkout
 
-### 14. Multi-repository Batch Operations
+### 12. Multi-repository Batch Operations
 
 Workspaces with multiple SVN checkouts can now be updated or committed in one step.
 
@@ -171,15 +157,15 @@ Workspaces with multiple SVN checkouts can now be updated or committed in one st
 - `SVN: Update All Repositories` — Run `svn update` on every open repository
 - `SVN: Commit All Staged Changes` — Commit staged files across all repositories with a single message
 
-### 15. Operation Queue Visibility
+### 13. Operation Queue Visibility
 
 The status bar shows the name of the currently running operation (e.g., `Commit`, `Update`, `Status`) instead of a generic spinner.
 
-### 16. Changelist Drag & Drop
+### 14. Changelist Drag & Drop
 
 Drag files from the **Changes** group and drop them onto a **Changelist** group to assign them. Uses VS Code's proposed drag-and-drop API; silently disabled on hosts without support.
 
-### 17. Settings Export / Import
+### 15. Settings Export / Import
 
 Backup or migrate your SVN extension settings.
 
@@ -188,7 +174,7 @@ Backup or migrate your SVN extension settings.
 - `SVN: Export SVN Settings` — Save all `svn.*` settings to a JSON file
 - `SVN: Import SVN Settings` — Load settings from a JSON file
 
-### 18. Create & Apply Patch
+### 16. Create & Apply Patch
 
 Close the patch round-trip: patches created with `SVN: Create Patch…` can be applied back onto the working copy.
 
@@ -197,7 +183,7 @@ Close the patch round-trip: patches created with `SVN: Create Patch…` can be a
 - `SVN: Create Patch…` — In the Source Control view, right-click one or more changed files and choose **Create Patch…** (also in the command palette): `svn diff` is written to the `.patch`/`.diff` file you pick in a save dialog, with raw bytes preserved so non-UTF-8 files still apply cleanly
 - `SVN: Apply Patch…` — Pick a `.patch`/`.diff` file and apply it with `svn patch` (cancellable)
 
-### 19. Advanced Log Search
+### 17. Advanced Log Search
 
 Combine author, message keyword and date range in one log query — the TortoiseSVN-style log filter.
 
@@ -205,7 +191,7 @@ Combine author, message keyword and date range in one log query — the Tortoise
 
 - `SVN: Search Log (Advanced)…` — Wizard for author / keyword / date-range; results stream into the log window (cancellable)
 
-### 20. Credential Management
+### 18. Credential Management
 
 Inspect and prune the accounts stored in VS Code SecretStorage for each repository.
 
@@ -213,7 +199,7 @@ Inspect and prune the accounts stored in VS Code SecretStorage for each reposito
 
 - `SVN: Manage Credentials` — List stored accounts, remove individual ones or clear all
 
-### 21. Lock Management
+### 19. Lock Management
 
 See who holds the SVN file lock on the current file (owner, date, comment) and act on it.
 
@@ -222,7 +208,7 @@ See who holds the SVN file lock on the current file (owner, date, comment) and a
 - `SVN: Manage Locks…` — Lock / steal (`lock --force`) / unlock / break (`unlock --force`) with lock-owner info
 - `SVN: Unlock` — Plain unlock for the active file
 
-### 22. Property Editing (svn:ignore / svn:externals)
+### 20. Property Editing (svn:ignore / svn:externals)
 
 Edit versioned properties directly instead of hand-running `svn propset`.
 
@@ -231,7 +217,7 @@ Edit versioned properties directly instead of hand-running `svn propset`.
 - `SVN: Edit svn:ignore…` — Multi-pick patterns to remove, add new ones; empty list deletes the property
 - `SVN: Edit svn:externals…` — Same workflow for externals (`local-path URL` entries)
 
-### 23. Inline Blame (Current Line)
+### 21. Inline Blame (Current Line)
 
 GitLens-style blame at the end of the line the cursor is on, inside ordinary file editors — no separate blame tab needed. Blame data is fetched lazily per file, cached, and refreshed on save.
 
@@ -239,35 +225,35 @@ GitLens-style blame at the end of the line the cursor is on, inside ordinary fil
 |---|---|
 | `svn.inlineBlame.enabled` | Show inline blame at the end of the current line (default: `true`) |
 
-### 24. Patch Preview (dry-run)
+### 22. Patch Preview (dry-run)
 
 `SVN: Apply Patch…` now previews first: a `--dry-run` reports exactly which files the patch would touch and which would conflict — without modifying the working copy — then a confirmation dialog applies it. Cancelling either the preview or the apply kills the `svn` process.
 
-### 25. File Properties (needs-lock / eol-style / keywords)
+### 23. File Properties (needs-lock / eol-style / keywords)
 
 `SVN: Edit File Properties…` edits the file-level properties `svn:needs-lock` (toggle), `svn:eol-style` (`native`/`LF`/`CRLF`/`CR` or remove) and `svn:keywords` (`$Id$`/`$Date$`/`$Author$`/… expansion set). Also in the explorer context menu.
 
-### 26. Repository Lock Overview
+### 24. Repository Lock Overview
 
 `SVN: Show Repository Locks` scans `svn status --show-updates` for entries locked on the *server* side — including locks held by others that the working copy alone cannot see — lists holder/date/comment, and offers breaking a lock (`unlock --force`, with a confirmation) or opening the file.
 
-### 27. Merge Tracking (mergeinfo)
+### 25. Merge Tracking (mergeinfo)
 
 `SVN: Show Merge Info…` compares a chosen source branch against the current branch and reports the two lists `svn mergeinfo` maintains: revisions already merged and revisions still eligible — as a document you can read and copy from.
 
-### 28. AI Changelog & Conflict Explanation
+### 26. AI Changelog & Conflict Explanation
 
 Two more uses of the configured language model (see `svn.ai.*`):
 
 - `SVN: Generate Changelog (AI)` — pick a revision range (`100:200`), a date range, or the latest 50 commits; the log is condensed into a Markdown changelog draft opened in an editor.
 - `SVN: Explain Conflict (AI)` — with a conflicted file open, the `.mine`/base/`.rN` artifacts svn left behind are analyzed: what each side changed, whether the changes overlap, and a concrete merge strategy.
 
-### 29. Log Table: Virtualized Rendering & Blame Jump
+### 27. Log Table: Virtualized Rendering & Blame Jump
 
 - Histories beyond ~1500 loaded revisions render as a window around the scroll position (spacer rows preserve scrollbar geometry) instead of mounting every row — scrolling a fully-loaded large history no longer stalls the webview. Keyboard navigation walks the data model and works across the whole list.
 - Right-click a file in the changed-files panel → **Blame at this revision** opens blame for the file as it was at that commit.
 
-### 30. Hooks: merge / switch / patch
+### 28. Hooks: merge / switch / patch
 
 `preMerge`/`postMerge`, `preSwitch`/`postSwitch` and `prePatch`/`postPatch` join the existing hook points, with the same semantics: pre hooks gate the operation, post-hook failures surface as warnings only. A `--dry-run` patch preview does not fire hooks (nothing is modified).
 
