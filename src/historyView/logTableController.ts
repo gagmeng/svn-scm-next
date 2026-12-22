@@ -1,5 +1,6 @@
 import { commands, Disposable, l10n, Uri, window } from "vscode";
 import { ISvnLogEntry, ISvnLogEntryPath } from "../common/types";
+import { LineStats } from "../diffStats";
 import { encodeForEditor, tempSvnFs } from "../temp_svn_fs";
 import {
   ILogSourceInfo,
@@ -32,6 +33,13 @@ export interface ITableState {
   readonly activeKey: string | undefined;
   readonly entries: ITableEntry[];
   readonly paths: Record<string, ITablePath[]>;
+  /**
+   * Per changed-file line counts, keyed by revision then normalized
+   * repository path. Absent revision = not counted yet; `null` = diff failed
+   * or is unavailable. Kept separate from `paths` so adding statistics cannot
+   * disturb consumers of the path list.
+   */
+  readonly stats: Record<string, Record<string, LineStats> | null>;
   readonly baseRevision: number | undefined;
   readonly isComplete: boolean;
   readonly loading: boolean;
@@ -59,6 +67,8 @@ export interface IRowArgs {
 export interface ITableMessage {
   readonly command: string;
   readonly key?: string;
+  /** For `selectRevision`: the revision whose row the page just selected. */
+  readonly revision?: string;
   /**
    * For `runCommand`: which row action (`openDiff`, `updateTo`, …).
    *
@@ -94,10 +104,14 @@ export class LogTableController implements Disposable {
   private readonly disposables: Disposable[] = [];
   private lastState: ITableState | undefined;
   private disposed = false;
+  private statsTimer?: ReturnType<typeof setTimeout>;
+  private pendingStats?: { key: string; revision: string };
 
   constructor(
     private readonly provider: RepoLogProvider,
-    private readonly post: (state: ITableState) => void
+    private readonly post: (state: ITableState) => void,
+    /** Delay before counting a selected row's lines; 0 loads immediately. */
+    private readonly statsDebounceMs = 150
   ) {
     this.disposables.push(
       provider.onDidChangeLogData(key => this.onLogDataChanged(key)),
@@ -120,6 +134,11 @@ export class LogTableController implements Disposable {
       return;
     }
     this.disposed = true;
+    if (this.statsTimer !== undefined) {
+      clearTimeout(this.statsTimer);
+      this.statsTimer = undefined;
+    }
+    this.pendingStats = undefined;
     for (const d of this.disposables) {
       d.dispose();
     }
@@ -166,6 +185,59 @@ export class LogTableController implements Disposable {
         if (message.action && message.args)
           await this.runCommand(message.action, message.args);
         return;
+      case "selectRevision":
+        if (message.revision !== undefined) {
+          await this.requestStats(message.revision);
+        }
+        return;
+    }
+  }
+
+  /**
+   * Count the selected revision's changed lines, debounced so holding an
+   * arrow key through the history does not fire a `svn diff` per row.
+   * A cached revision needs no request: its statistics were already part of
+   * the last posted state.
+   */
+  private async requestStats(revision: string): Promise<void> {
+    const key = this.activeKey;
+    if (key === undefined || this.provider.hasRevisionStats?.(key, revision)) {
+      return;
+    }
+    if (this.statsTimer !== undefined) {
+      clearTimeout(this.statsTimer);
+      this.statsTimer = undefined;
+    }
+    if (this.statsDebounceMs <= 0) {
+      return this.loadStats(key, revision);
+    }
+    this.pendingStats = { key, revision };
+    this.statsTimer = setTimeout(() => {
+      this.statsTimer = undefined;
+      const pending = this.pendingStats;
+      this.pendingStats = undefined;
+      if (pending && !this.disposed) {
+        void this.loadStats(pending.key, pending.revision);
+      }
+    }, this.statsDebounceMs);
+  }
+
+  private async loadStats(key: string, revision: string): Promise<void> {
+    const loader = this.provider.loadRevisionStats;
+    if (typeof loader !== "function") {
+      return;
+    }
+    try {
+      await loader.call(this.provider, key, revision);
+    } catch {
+      // Statistics are decorative; a failed diff leaves the row without them.
+    }
+    // Post even if the selection moved on: the statistics are cached per
+    // revision and every host's next state carries them, so a stale reply is
+    // harmless while a dropped one would leave the row spinning until requested
+    // again. Only a disposed controller must stay silent.
+    if (!this.disposed) {
+      this.postState();
     }
   }
 
@@ -434,6 +506,11 @@ export class LogTableController implements Disposable {
       paths[entry.revision] = this.pathsOf(entry);
     }
 
+    const stats =
+      this.activeKey !== undefined
+        ? (this.provider.getAllRevisionStats?.(this.activeKey) ?? {})
+        : {};
+
     const loading = !!this.request || !!page?.loading;
     const failure = loading ? undefined : (page?.failure ?? this.failure);
     const state: ITableState = {
@@ -441,6 +518,7 @@ export class LogTableController implements Disposable {
       activeKey: this.activeKey,
       entries,
       paths,
+      stats,
       baseRevision:
         this.activeKey !== undefined
           ? this.provider.getBaseRevision(this.activeKey)

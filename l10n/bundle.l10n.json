@@ -407,5 +407,9 @@
   "Update the working copy at {1} to r{0}? Files newer than that revision will be temporarily reverted on disk.": "Update the working copy at {1} to r{0}? Files newer than that revision will be temporarily reverted on disk.",
   "Overwrite {0} in {2} with its content at r{1}? The change is left uncommitted.": "Overwrite {0} in {2} with its content at r{1}? The change is left uncommitted.",
   "Not committed yet": "Not committed yet",
-  "Tree conflict": "Tree conflict"
+  "Tree conflict": "Tree conflict",
+  "{0} lines added": "{0} lines added",
+  "{0} lines deleted": "{0} lines deleted",
+  "{0} lines modified": "{0} lines modified",
+  "Line statistics unavailable": "Line statistics unavailable"
 }

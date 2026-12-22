@@ -248,9 +248,10 @@ Two more uses of the configured language model (see `svn.ai.*`):
 - `SVN: Generate Changelog (AI)` — pick a revision range (`100:200`), a date range, or the latest 50 commits; the log is condensed into a Markdown changelog draft opened in an editor.
 - `SVN: Explain Conflict (AI)` — with a conflicted file open, the `.mine`/base/`.rN` artifacts svn left behind are analyzed: what each side changed, whether the changes overlap, and a concrete merge strategy.
 
-### 27. Log Table: Virtualized Rendering & Blame Jump
+### 27. Log Table: Virtualized Rendering, Line Statistics & Blame Jump
 
 - Histories beyond ~1500 loaded revisions render as a window around the scroll position (spacer rows preserve scrollbar geometry) instead of mounting every row — scrolling a fully-loaded large history no longer stalls the webview. Keyboard navigation walks the data model and works across the whole list.
+- Selecting a commit lists each changed file's line changes on the right (`+added −deleted ~modified`), with the commit total beside the file count. Counts come from `svn diff -c REV` against the repository root, are cached per revision, and show `—` for binary or property-only changes.
 - Right-click a file in the changed-files panel → **Blame at this revision** opens blame for the file as it was at that commit.
 
 ### 28. Hooks: merge / switch / patch

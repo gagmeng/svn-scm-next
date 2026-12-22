@@ -44,6 +44,7 @@ import {
 } from "./common";
 import SvnError from "../svnError";
 import { handleSvnError } from "../svnErrorHandler";
+import { LineStats, parseDiffStats } from "../diffStats";
 import { resolveWorkingCopyPath } from "./logPaths";
 import { LogTablePanel } from "./logTablePanel";
 
@@ -62,6 +63,18 @@ import { LogTablePanel } from "./logTablePanel";
 export class RepoLogProvider implements Disposable {
   // TODO on-disk cache?
   private readonly logCache: Map<string, ICachedLog> = new Map();
+  /**
+   * Per changed-file line counts, keyed by source then revision. A `null`
+   * entry records a failed diff for that revision, so selecting it again does
+   * not repeat the failing `svn diff`. SVN revisions are immutable, so the
+   * cache survives a refresh; it is dropped with the source itself.
+   */
+  private revisionStats = new Map<
+    string,
+    Map<string, Record<string, LineStats> | null>
+  >();
+  /** In-flight stats requests, so two table hosts selecting one row share one diff. */
+  private statsRequests = new Map<string, Promise<void>>();
   private _dispose: Disposable[] = [];
 
   /**
@@ -307,6 +320,91 @@ export class RepoLogProvider implements Disposable {
     return this.logCache.get(key);
   }
 
+  /**
+   * Every revision whose line statistics were already counted for `key`.
+   * A `null` value means the diff failed or is unavailable.
+   */
+  public getAllRevisionStats(
+    key: string
+  ): Record<string, Record<string, LineStats> | null> {
+    const result: Record<string, Record<string, LineStats> | null> = {};
+    const cached = this.revisionStats?.get(key);
+    if (cached) {
+      for (const [revision, stats] of cached) {
+        result[revision] = stats;
+      }
+    }
+    return result;
+  }
+
+  /** Whether `revision` has been attempted for `key` (success or failure). */
+  public hasRevisionStats(key: string, revision: string): boolean {
+    return Boolean(this.revisionStats?.get(key)?.has(revision));
+  }
+
+  /**
+   * Count the changed lines of `revision` for source `key` with one
+   * `svn diff -c REV` against the repository root, caching the result.
+   * Failures are cached as `null`: statistics are decorative, so a failing
+   * diff must never take the log table down or be retried on every click.
+   */
+  public async loadRevisionStats(key: string, revision: string): Promise<void> {
+    const store = () => {
+      if (!this.revisionStats) {
+        this.revisionStats = new Map();
+      }
+      let map = this.revisionStats.get(key);
+      if (!map) {
+        map = new Map();
+        this.revisionStats.set(key, map);
+      }
+      return map;
+    };
+
+    if (this.hasRevisionStats(key, revision)) {
+      return;
+    }
+
+    const requestKey = `${key}\u0000${revision}`;
+    const pending = this.statsRequests?.get(requestKey);
+    if (pending) {
+      await pending;
+      return;
+    }
+
+    const source = this.logCache.get(key);
+    if (!source) {
+      return;
+    }
+    const target = source.repo.getRepositoryRoot?.() ?? source.svnTarget;
+    if (!target) {
+      store().set(revision, null);
+      return;
+    }
+
+    const request = (async () => {
+      try {
+        const patch = await source.repo.diffRevision(revision, target);
+        const stats = parseDiffStats(patch);
+        if (this.logCache.get(key) === source) {
+          store().set(revision, stats);
+        }
+      } catch {
+        // Statistics are decorative; a failed diff leaves the row without them.
+        if (this.logCache.get(key) === source) {
+          store().set(revision, null);
+        }
+      } finally {
+        this.statsRequests?.delete(requestKey);
+      }
+    })();
+    if (!this.statsRequests) {
+      this.statsRequests = new Map();
+    }
+    this.statsRequests.set(requestKey, request);
+    await request;
+  }
+
   public async loadMore(key: string): Promise<void> {
     await this.query(key, "loadMore");
   }
@@ -470,6 +568,7 @@ export class RepoLogProvider implements Disposable {
   /** Remove a source: the toolbar's "−" and the palette command both land here. */
   public removeSource(key: string): void {
     this.logCache.delete(key);
+    this.revisionStats?.delete(key);
     this.storage.remove(key);
     if (this.activeKey === key) {
       this.activeKey = undefined;
@@ -544,6 +643,7 @@ export class RepoLogProvider implements Disposable {
     for (const [key, cached] of this.logCache) {
       if (!cached.persisted.userAdded && !live.has(key)) {
         this.logCache.delete(key);
+        this.revisionStats?.delete(key);
       }
     }
 

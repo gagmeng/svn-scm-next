@@ -407,5 +407,9 @@
   "Update the working copy at {1} to r{0}? Files newer than that revision will be temporarily reverted on disk.": "把 {1} 的工作副本更新到 r{0}？比该版本新的文件会在磁盘上暂时被还原。",
   "Overwrite {0} in {2} with its content at r{1}? The change is left uncommitted.": "用 r{1} 的内容覆盖 {2} 中的 {0}？改动保持未提交状态。",
   "Not committed yet": "尚未提交",
-  "Tree conflict": "树冲突"
+  "Tree conflict": "树冲突",
+  "{0} lines added": "新增 {0} 行",
+  "{0} lines deleted": "删除 {0} 行",
+  "{0} lines modified": "修改 {0} 行",
+  "Line statistics unavailable": "暂无行数统计"
 }

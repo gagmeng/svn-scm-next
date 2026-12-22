@@ -1118,6 +1118,20 @@ export class Repository implements IRemoteRepository {
     );
   }
 
+  /**
+   * The patch a single revision introduced. Used by the log table to count
+   * added/deleted/modified lines per file; `Operation.Patch` is read-only, so
+   * this neither shows progress nor rescans the working copy.
+   */
+  public async diffRevision(
+    revision: string,
+    target: string | Uri
+  ): Promise<string> {
+    return this.run(Operation.Patch, () =>
+      this.repository.diffRevision(revision, target)
+    );
+  }
+
   public async patchBuffer(files: string[]) {
     return this.run(Operation.Patch, () => this.repository.patchBuffer(files));
   }

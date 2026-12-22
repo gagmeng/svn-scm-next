@@ -24,12 +24,15 @@ export class LogTablePanel {
   private readonly panel: WebviewPanel;
   private readonly controller: LogTableController;
   private readonly disposable: { dispose(): void };
+  private disposed = false;
 
   public static show(provider: RepoLogProvider): LogTablePanel {
-    if (LogTablePanel.current) {
+    if (LogTablePanel.current && !LogTablePanel.current.disposed) {
       LogTablePanel.current.panel.reveal();
       return LogTablePanel.current;
     }
+
+    LogTablePanel.current = undefined;
 
     const panel = window.createWebviewPanel(
       "svnLogTable",
@@ -72,7 +75,16 @@ export class LogTablePanel {
   }
 
   public dispose() {
-    LogTablePanel.current = undefined;
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    // A panel closed earlier can report its disposal after a newer one has
+    // already taken over `current`; clearing it unconditionally would leave
+    // the new panel unreachable.
+    if (LogTablePanel.current === this) {
+      LogTablePanel.current = undefined;
+    }
     this.disposable.dispose();
     this.controller.dispose();
   }

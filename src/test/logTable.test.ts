@@ -377,6 +377,74 @@ suite("Log table view script", () => {
     assert.equal(files[0].querySelector(".action").textContent, "M");
   });
 
+  test("the page reports the selected revision so the host can count its lines", async () => {
+    const { window, posted } = openDom();
+    await postState(window, state());
+
+    const selection = posted.filter(m => m.command === "selectRevision").at(-1);
+    assert.ok(selection, "selecting a row must post selectRevision");
+    assert.equal(selection.revision, "12");
+    assert.equal(selection.key, "svn://host/repo/trunk");
+
+    // A redraw of the same selection does not repeat the message.
+    const before = posted.filter(m => m.command === "selectRevision").length;
+    await postState(window, state());
+    assert.equal(
+      posted.filter(m => m.command === "selectRevision").length,
+      before
+    );
+  });
+
+  test("renders per-file line counts and the commit total once available", async () => {
+    const { window } = openDom();
+    await postState(
+      window,
+      state({
+        stats: {
+          "12": {
+            "trunk/src/widget.ts": { added: 12, deleted: 3, modified: 5 }
+          }
+        }
+      })
+    );
+
+    const file = window.document.querySelector("#filesBody .file-row") as any;
+    const stats = file.querySelector(".stats");
+    assert.ok(stats, "the file row carries a stats column");
+    assert.equal(stats.querySelector(".stat-add").textContent, "+12");
+    assert.equal(stats.querySelector(".stat-del").textContent, "−3");
+    assert.equal(stats.querySelector(".stat-mod").textContent, "~5");
+    assert.match(stats.title, /12 lines added/);
+    assert.match(file.getAttribute("aria-label"), /5 lines modified/);
+
+    const total = window.document.querySelector("#filesTotal .stats");
+    assert.ok(total, "the header carries the selected commit's total");
+    assert.equal(total.querySelector(".stat-add").textContent, "+12");
+    assert.equal(total.querySelector(".stat-del").textContent, "−3");
+    assert.equal(total.querySelector(".stat-mod").textContent, "~5");
+  });
+
+  test("shows a placeholder while counting and a dash when unavailable", async () => {
+    const { window } = openDom();
+    await postState(window, state());
+
+    let file = window.document.querySelector("#filesBody .file-row") as any;
+    assert.ok(file.querySelector(".stats-pending"), "pending placeholder");
+    assert.equal(file.querySelector(".stats-pending").textContent, "…");
+    assert.ok(
+      window.document.querySelector("#filesTotal .stats-pending"),
+      "header placeholder while pending"
+    );
+
+    await postState(window, state({ stats: { "12": null } }));
+    file = window.document.querySelector("#filesBody .file-row") as any;
+    const stats = file.querySelector(".stats");
+    assert.ok(stats.classList.contains("stats-empty"));
+    assert.equal(stats.textContent, "—");
+    assert.equal(stats.title, strings.statsUnavailable);
+    assert.equal(window.document.querySelector("#filesTotal .stats"), null);
+  });
+
   test("a click keeps the row nodes, so a double click can still fire", async () => {
     // A browser fires "dblclick" only when both clicks land on the same
     // element. Rebuilding the list on the first click replaced the node under

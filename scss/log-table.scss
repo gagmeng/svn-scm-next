@@ -105,7 +105,7 @@ tr[data-revision], .file-row {
     color: var(--vscode-list-inactiveSelectionForeground, var(--fg));
     outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
     outline-offset: -1px;
-    td, .dir, .action { color: inherit; }
+    td, .dir, .action, .stats, .stat { color: inherit; }
   }
 }
 .commits:focus-within tr.selected, .files-body:focus-within .selected {
@@ -141,6 +141,7 @@ tr.compare-from .cell-revision { color: var(--vscode-focusBorder, var(--accent))
   font-size: var(--small);
 }
 #fileCount { font-variant-numeric: tabular-nums; color: var(--quiet); font-weight: 400; }
+#filesTotal { margin-inline-start: auto; font-weight: 400; }
 .files-body { flex: 1; scroll-padding-top: 0; }
 .file-row {
   display: flex;
@@ -149,9 +150,26 @@ tr.compare-from .cell-revision { color: var(--vscode-focusBorder, var(--accent))
   padding: 3px var(--inset);
   min-height: 25px;
   .action { width: 1.3em; flex: none; text-align: center; font: 600 0.95em var(--mono); }
-  .name { max-width: 72%; }
-  .dir { flex: 1; }
+  .name { max-width: 72%; min-width: 0; }
+  .dir { flex: 1; min-width: 0; }
 }
+.stats {
+  flex: none;
+  display: inline-flex;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 8.5ch;
+  margin-inline-start: 4px;
+  font: 400 var(--small) var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.stat-add { color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--fg))); }
+.stat-del { color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg))); }
+.stat-mod { color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, var(--fg))); }
+.stat.zero { opacity: 0.4; }
+.stats-empty, .stats-pending { color: var(--quiet); opacity: 0.8; }
+.stats.files-total { margin-inline-start: 0; min-width: 0; font-size: inherit; }
 .action-A { color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--fg))); }
 .action-D { color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg))); }
 .action-M, .action-R { color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, var(--fg))); }
@@ -231,6 +249,7 @@ tr.compare-from .cell-revision { color: var(--vscode-focusBorder, var(--accent))
   .footer { padding-inline: 5px; gap: 2px; flex-wrap: wrap; }
   .footer:has(#loadMore[hidden]) { padding-inline: var(--inset); }
   .file-row { gap: 6px; }
+  .stats { gap: 4px; min-width: 7ch; font-size: var(--small); }
 }
 // SCM 默认展开高度可能只有 120px；此时保留一行工具栏，详情按需切换。
 @media (max-height: 270px) {

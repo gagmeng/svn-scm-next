@@ -1457,6 +1457,34 @@ export class Repository {
     return result.stdout;
   }
 
+  /**
+   * The patch a single revision introduced (`svn diff -c REV`), with no
+   * context and no property diff.
+   *
+   * The log table counts added/deleted/modified lines from this. `-U0`
+   * removes context lines (which cost nothing to skip here and make parsing
+   * smaller), and `--ignore-properties` drops the `Property changes on:`
+   * sections that would otherwise share the file's `Index:` block and could
+   * be mistaken for text lines.
+   */
+  public async diffRevision(
+    revision: string,
+    target: string | Uri
+  ): Promise<string> {
+    const result = await this.exec([
+      "diff",
+      "-c",
+      revision,
+      "-x",
+      "-U0",
+      "--internal-diff",
+      "--ignore-properties",
+      target instanceof Uri ? target.toString(true) : target
+    ]);
+
+    return result.stdout;
+  }
+
   public async countNewCommit(revision: string = "BASE:HEAD") {
     const result = await this.exec(["log", "-r", revision, "-q", "--xml"]);
 

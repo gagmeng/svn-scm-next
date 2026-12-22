@@ -49,6 +49,15 @@ export interface IRemoteRepository {
    * that only covers a single file.
    */
   diffRange(from: string, to: string, target?: string | Uri): Promise<string>;
+
+  /**
+   * The unified patch a single revision introduced (`svn diff -c REV`).
+   *
+   * Used by the log table to count lines per changed file. `target` is the
+   * repository root so the patch's `Index:` paths are repository-root
+   * relative and line up with `svn log`'s changed-path list.
+   */
+  diffRevision(revision: string, target: string | Uri): Promise<string>;
 }
 
 export class RemoteRepository implements IRemoteRepository {
@@ -112,5 +121,12 @@ export class RemoteRepository implements IRemoteRepository {
     target?: string | Uri
   ): Promise<string> {
     return this.repo.diffRange(from, to, target);
+  }
+
+  public async diffRevision(
+    revision: string,
+    target: string | Uri
+  ): Promise<string> {
+    return this.repo.diffRevision(revision, target);
   }
 }

@@ -62,6 +62,11 @@ export interface ILogTableStrings {
   /** aria-label/title of the chip's clear button. */
   readonly compareClear: string;
   readonly blameAtRevision: string;
+  /** Row tooltip / aria-label parts for the added/deleted/modified counts. */
+  readonly statsAdded: string;
+  readonly statsDeleted: string;
+  readonly statsModified: string;
+  readonly statsUnavailable: string;
 }
 
 export function getLogTableStrings(): ILogTableStrings {
@@ -128,7 +133,11 @@ export function getLogTableStrings(): ILogTableStrings {
     ),
     compareAnchorFiltered: l10n.t("hidden by the current filter"),
     compareClear: l10n.t("Clear the comparison anchor"),
-    blameAtRevision: l10n.t("Blame at this revision")
+    blameAtRevision: l10n.t("Blame at this revision"),
+    statsAdded: l10n.t("{0} lines added"),
+    statsDeleted: l10n.t("{0} lines deleted"),
+    statsModified: l10n.t("{0} lines modified"),
+    statsUnavailable: l10n.t("Line statistics unavailable")
   };
 }
 
@@ -191,7 +200,7 @@ export function renderLogTableHtml(options: {
     </div>
 
     <div class="files" id="files" hidden>
-      <div class="files-header"><span id="filesHeader" class="ellipsis">${escapeHtml(strings.files)}</span><span id="fileCount"></span></div>
+      <div class="files-header"><span id="filesHeader" class="ellipsis">${escapeHtml(strings.files)}</span><span id="fileCount"></span><span id="filesTotal"></span></div>
       <div class="files-body" id="filesBody" role="listbox" tabindex="0" aria-labelledby="filesHeader"></div>
     </div>
   </div>

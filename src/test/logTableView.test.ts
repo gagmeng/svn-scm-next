@@ -37,6 +37,57 @@ class FakeProvider {
   public loadMoreCalls = 0;
   public reloadCalls = 0;
   public readonly sources: ILogSourceInfo[] = [];
+  public readonly stats = new Map<
+    string,
+    Map<
+      string,
+      Record<
+        string,
+        { added: number; deleted: number; modified: number }
+      > | null
+    >
+  >();
+  public statsLoads: string[] = [];
+  /** When set, `loadRevisionStats` waits for this promise instead of resolving at once. */
+  public statsGate: Promise<void> | undefined;
+
+  hasRevisionStats(key: string, revision: string): boolean {
+    return Boolean(this.stats.get(key)?.has(revision));
+  }
+
+  getAllRevisionStats(key: string) {
+    const result: Record<
+      string,
+      Record<
+        string,
+        { added: number; deleted: number; modified: number }
+      > | null
+    > = {};
+    const map = this.stats.get(key);
+    if (map) {
+      for (const [revision, stats] of map) {
+        result[revision] = stats;
+      }
+    }
+    return result;
+  }
+
+  async loadRevisionStats(key: string, revision: string): Promise<void> {
+    this.statsLoads.push(`${key}@${revision}`);
+    if (this.statsGate) {
+      await this.statsGate;
+    }
+    let map = this.stats.get(key);
+    if (!map) {
+      map = new Map();
+      this.stats.set(key, map);
+    }
+    if (!map.has(revision)) {
+      map.set(revision, {
+        "trunk/a.txt": { added: 2, deleted: 1, modified: 1 }
+      });
+    }
+  }
 
   /** The compare- revisions path needs this; the tests here never diff. */
   getCachedLog(_key: string) {
@@ -136,11 +187,12 @@ function entry(revision: string, message = `commit ${revision}`): ISvnLogEntry {
   };
 }
 
-function controllerFor(provider: FakeProvider) {
+function controllerFor(provider: FakeProvider, debounceMs = 0) {
   const posted: ITableState[] = [];
   const controller = new LogTableController(
     provider as unknown as RepoLogProvider,
-    state => posted.push(state)
+    state => posted.push(state),
+    debounceMs
   );
   return { controller, posted };
 }
@@ -421,6 +473,89 @@ suite("Log table substrate", () => {
         provider.reportedActiveKey,
         "two",
         "the palette command acts on the source the view is showing"
+      );
+      controller.dispose();
+    });
+
+    test("selecting a row loads and posts its line statistics once", async () => {
+      const provider = new FakeProvider();
+      provider.addSource("svn://one", [entry("7"), entry("6")], true);
+
+      const { controller, posted } = controllerFor(provider);
+      await controller.handleMessage({ command: "ready" });
+      await controller.handleMessage({
+        command: "selectRevision",
+        key: "svn://one",
+        revision: "7"
+      });
+
+      assert.deepStrictEqual(provider.statsLoads, ["svn://one@7"]);
+      assert.deepStrictEqual(posted.at(-1)?.stats["7"], {
+        "trunk/a.txt": { added: 2, deleted: 1, modified: 1 }
+      });
+
+      // Selecting the same row again uses the cache: no second svn diff.
+      await controller.handleMessage({
+        command: "selectRevision",
+        key: "svn://one",
+        revision: "7"
+      });
+      assert.deepStrictEqual(provider.statsLoads, ["svn://one@7"]);
+      controller.dispose();
+    });
+
+    test("rapid row changes are debounced to the last revision", async () => {
+      const provider = new FakeProvider();
+      provider.addSource("svn://one", [entry("7"), entry("6")], true);
+
+      const { controller } = controllerFor(provider, 20);
+      await controller.handleMessage({ command: "ready" });
+      await controller.handleMessage({
+        command: "selectRevision",
+        key: "svn://one",
+        revision: "7"
+      });
+      await controller.handleMessage({
+        command: "selectRevision",
+        key: "svn://one",
+        revision: "6"
+      });
+      assert.deepStrictEqual(
+        provider.statsLoads,
+        [],
+        "nothing is requested before the debounce fires"
+      );
+      await new Promise(resolve => setTimeout(resolve, 60));
+      assert.deepStrictEqual(provider.statsLoads, ["svn://one@6"]);
+      controller.dispose();
+    });
+
+    test("a stale stats response does not overwrite the newly selected source", async () => {
+      const provider = new FakeProvider();
+      provider.addSource("one", [entry("7")], true);
+      provider.addSource("two", [entry("7")], true);
+      let release!: () => void;
+      provider.statsGate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+
+      const { controller, posted } = controllerFor(provider);
+      await controller.handleMessage({ command: "ready" });
+      const loading = controller.handleMessage({
+        command: "selectRevision",
+        key: "one",
+        revision: "7"
+      });
+      await controller.handleMessage({ command: "selectSource", key: "two" });
+      release();
+      await loading;
+
+      const last = posted.at(-1)!;
+      assert.equal(last.activeKey, "two");
+      assert.deepStrictEqual(
+        last.stats,
+        {},
+        "one's statistics must not appear on two's state"
       );
       controller.dispose();
     });

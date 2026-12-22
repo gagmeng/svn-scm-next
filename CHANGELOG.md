@@ -1,3 +1,19 @@
+## 2.27.0 (2026-12-23)
+
+### Features
+
+* **Changed-file line statistics in the log table** — selecting a commit in the editor-tab or docked log table now shows `+added −deleted ~modified` counts on the right of every changed file, with the commit total beside the file count. Counts come from a single `svn diff -c REV -x -U0 --internal-diff --ignore-properties` per revision, parsed by hunk (property changes and binary files are excluded), cached per source and revision, and debounced while arrowing through history. Binary, property-only or failed entries render `—`; loading renders `…`.
+* **Four new localized strings** — the statistics tooltips and the unavailable placeholder exist in both the English and Chinese bundles.
+
+### Bug Fixes
+
+* **Panel reuse after close** — closing the log table tab while a new panel is opening no longer clears the new panel's `current` reference, so the next "Open log table in editor tab" reuses it instead of creating a second tab.
+* **Log table e2e stability** — the line-statistics end-to-end test waits for the shared log refresh before opening the panel whose first state it reads, so a stale cached page can no longer pin the page to an older revision.
+
+### Internal
+
+* New `src/diffStats.ts` with unit tests for hunk parsing, path normalization and totals; controller, jsdom page and real-`svn diff` end-to-end tests cover the selection → debounce → diff → post-state round trip.
+
 ## 2.26.1 (2026-12-16)
 
 ### Bug Fixes

@@ -17,6 +17,7 @@
       commitsBody: document.getElementById("commitsBody"),
       files: document.getElementById("files"),
       fileCount: document.getElementById("fileCount"),
+      filesTotal: document.getElementById("filesTotal"),
       footer: document.getElementById("footer"),
       retry: document.getElementById("retry"),
       filesHeader: document.getElementById("filesHeader"),
@@ -38,6 +39,7 @@
       activeKey: undefined,
       entries: [],
       paths: {},
+      stats: {},
       baseRevision: undefined,
       isComplete: true,
       loading: false,
@@ -751,7 +753,57 @@
     });
     el.find.addEventListener("click", () => showSearch(!document.body.classList.contains("searching")));
 
+    // The selected commit and its stats are reported back to the host so it
+    // can run `svn diff -c` for that revision; one token per (source,
+    // revision) keeps redraws of the same selection from re-posting.
+    let requestedSelection;
+    function notifySelection() {
+      if (selectedRevision === undefined) {
+        return;
+      }
+      const token = String(state.activeKey) + "\u0000" + selectedRevision;
+      if (token === requestedSelection) {
+        return;
+      }
+      requestedSelection = token;
+      post("selectRevision", { revision: selectedRevision });
+    }
+
+    function statPathKey(path) {
+      return String(path).replace(/\\/g, "/").replace(/^\/+/, "");
+    }
+
+    function statsDescription(stats) {
+      return [
+        S.statsAdded.replace("{0}", stats.added),
+        S.statsDeleted.replace("{0}", stats.deleted),
+        S.statsModified.replace("{0}", stats.modified)
+      ].join(", ");
+    }
+
+    function statsNode(stats) {
+      const wrap = document.createElement("span");
+      wrap.className = "stats";
+      if (!stats) {
+        wrap.className += " stats-empty";
+        wrap.textContent = "—";
+        return wrap;
+      }
+      [
+        ["stat-add", "+", stats.added],
+        ["stat-del", "−", stats.deleted],
+        ["stat-mod", "~", stats.modified]
+      ].forEach(function (part) {
+        const span = document.createElement("span");
+        span.className = "stat " + part[0] + (part[2] ? "" : " zero");
+        span.textContent = part[1] + part[2];
+        wrap.appendChild(span);
+      });
+      return wrap;
+    }
+
     function renderFiles() {
+      notifySelection();
       showFiles(document.body.classList.contains("show-files"));
       const same = el.filesBody.dataset.revision === selectedRevision && el.filesBody.dataset.key === state.activeKey;
       const scroll = same ? el.filesBody.scrollTop : 0;
@@ -761,6 +813,8 @@
       el.filesBody.removeAttribute("aria-activedescendant");
       el.files.hidden = selectedRevision === undefined;
       el.fileCount.textContent = "";
+      el.filesTotal.textContent = "";
+      el.filesTotal.removeAttribute("title");
 
       if (selectedRevision === undefined) {
         el.filesHeader.textContent = S.files;
@@ -777,6 +831,33 @@
         p.textContent = S.noFiles;
         el.filesBody.appendChild(p);
         return;
+      }
+
+      const attempted = Object.prototype.hasOwnProperty.call(state.stats || {}, selectedRevision);
+      const revisionStats = attempted ? state.stats[selectedRevision] : undefined;
+      if (attempted) {
+        const total = { added: 0, deleted: 0, modified: 0 };
+        let found = false;
+        paths.forEach(function (entry) {
+          const stats = revisionStats ? revisionStats[statPathKey(entry.path)] : undefined;
+          if (stats) {
+            found = true;
+            total.added += stats.added;
+            total.deleted += stats.deleted;
+            total.modified += stats.modified;
+          }
+        });
+        if (found) {
+          const totalNode = statsNode(total);
+          totalNode.className += " files-total";
+          totalNode.title = statsDescription(total);
+          el.filesTotal.appendChild(totalNode);
+        }
+      } else {
+        const pending = document.createElement("span");
+        pending.className = "stats stats-pending";
+        pending.textContent = "…";
+        el.filesTotal.appendChild(pending);
       }
 
       paths.forEach(function (entry, index) {
@@ -797,7 +878,6 @@
         action.className = "action action-" + (entry.action || "M");
         action.textContent = entry.action || "M";
         action.title = S.actions[entry.action] || entry.action || "M";
-        row.setAttribute("aria-label",action.title + ": " + entry.path);
 
         const name = document.createElement("span");
         name.className = "name";
@@ -809,9 +889,26 @@
         dir.textContent = parts.slice(0, -1).join("/");
         dir.title = entry.path;
 
+        const fileStats = revisionStats ? revisionStats[statPathKey(entry.path)] : undefined;
+        const stats = statsNode(attempted ? fileStats || null : undefined);
+        if (!attempted) {
+          stats.className = "stats stats-pending";
+          stats.textContent = "…";
+        } else if (fileStats) {
+          stats.title = statsDescription(fileStats);
+        } else {
+          stats.title = S.statsUnavailable;
+        }
+        row.setAttribute(
+          "aria-label",
+          action.title + ": " + entry.path +
+            (attempted ? ", " + (fileStats ? statsDescription(fileStats) : S.statsUnavailable) : "")
+        );
+
         row.appendChild(action);
         row.appendChild(name);
         row.appendChild(dir);
+        row.appendChild(stats);
         el.filesBody.appendChild(row);
       });
       el.filesBody.scrollTop = scroll;
@@ -1567,6 +1664,7 @@
             closeMenu();
             showFiles(false);
             selectedRevision = selectedPath = compareFrom = undefined;
+            requestedSelection = undefined;
           }
           state = message.state;
           // Every state the host posts is newer than any request this page
