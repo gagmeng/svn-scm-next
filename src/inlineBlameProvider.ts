@@ -3,6 +3,8 @@ import {
   Disposable,
   l10n,
   Range,
+  StatusBarAlignment,
+  StatusBarItem,
   TextEditor,
   TextEditorDecorationType,
   ThemeColor,
@@ -13,7 +15,9 @@ import {
 import { ISvnBlameInfo } from "./common/types";
 import { SourceControlManager } from "./source_control_manager";
 import { configuration } from "./helpers/configuration";
+import { createBlameHover } from "./blameHover";
 import { applyLineChanges, newLineMap, lineDelta } from "./lineMapping";
+import type { Repository } from "./repository";
 
 const DEBOUNCE_MS = 200;
 
@@ -39,6 +43,12 @@ export class InlineBlameProvider implements Disposable {
   private _decorationType: TextEditorDecorationType;
   private _debounceTimer: NodeJS.Timeout | undefined;
   private _sourceControlManager: SourceControlManager;
+  /** Commit messages keyed by repository root + revision. */
+  private _messageCache = new Map<string, string>();
+  /** Failed lookup marker: revision has no message or the log call failed. */
+  private _messageFailures = new Set<string>();
+  /** Current-line blame (`author • rN`) shown in the window status bar. */
+  private _statusBarItem: StatusBarItem;
 
   constructor(sourceControlManager: SourceControlManager) {
     this._sourceControlManager = sourceControlManager;
@@ -51,6 +61,13 @@ export class InlineBlameProvider implements Disposable {
       }
     });
     this._disposables.push(this._decorationType);
+
+    this._statusBarItem = window.createStatusBarItem(
+      "svn.inlineBlame.currentLine",
+      StatusBarAlignment.Right,
+      100
+    );
+    this._disposables.push(this._statusBarItem);
 
     this._disposables.push(
       window.onDidChangeActiveTextEditor(editor => this.onEditorChange(editor)),
@@ -74,11 +91,18 @@ export class InlineBlameProvider implements Disposable {
   }
 
   private onEditorChange(editor: TextEditor | undefined): void {
+    // A pending selection refresh from the previous editor must not fire
+    // after the switch and bring that editor's blame back into the status bar.
+    if (this._debounceTimer) {
+      clearTimeout(this._debounceTimer);
+      this._debounceTimer = undefined;
+    }
     if (!editor) {
+      this._statusBarItem.hide();
       return;
     }
     this.ensureBlame(editor);
-    this.updateDecoration(editor);
+    this.updateDecoration(editor, true);
   }
 
   private onSelectionChange(editor: TextEditor): void {
@@ -86,7 +110,14 @@ export class InlineBlameProvider implements Disposable {
       clearTimeout(this._debounceTimer);
     }
     this._debounceTimer = setTimeout(() => {
-      this.updateDecoration(editor);
+      this._debounceTimer = undefined;
+      if (
+        editor !== window.activeTextEditor &&
+        !window.visibleTextEditors.includes(editor)
+      ) {
+        return;
+      }
+      this.updateDecoration(editor, editor === window.activeTextEditor);
     }, DEBOUNCE_MS);
   }
 
@@ -143,7 +174,7 @@ export class InlineBlameProvider implements Disposable {
     );
     if (editor) {
       this.ensureBlame(editor);
-      this.updateDecoration(editor);
+      this.updateDecoration(editor, editor === window.activeTextEditor);
     }
   }
 
@@ -185,9 +216,10 @@ export class InlineBlameProvider implements Disposable {
         // Refresh whichever visible editor is showing this file
         for (const visible of window.visibleTextEditors) {
           if (visible.document.uri.fsPath === fsPath) {
-            this.updateDecoration(visible);
+            this.updateDecoration(visible, visible === window.activeTextEditor);
           }
         }
+        this.enrichMessages(fsPath, blameData, repository);
       } catch {
         this._failed.add(fsPath);
       } finally {
@@ -207,36 +239,124 @@ export class InlineBlameProvider implements Disposable {
     })();
   }
 
-  private updateDecoration(editor: TextEditor): void {
+  /**
+   * Fetch commit messages for the revisions in this file once, so the inline
+   * hover and the status bar tooltip show the same Message as the blame tab.
+   */
+  private enrichMessages(
+    fsPath: string,
+    blameData: ISvnBlameInfo[],
+    repository: Repository
+  ): void {
+    const revisions = new Set<string>();
+    for (const info of blameData) {
+      if (!info.revision) {
+        continue;
+      }
+      const key = this.messageKey(repository, info.revision);
+      if (!this._messageCache.has(key) && !this._messageFailures.has(key)) {
+        revisions.add(info.revision);
+      }
+    }
+    if (revisions.size === 0) {
+      return;
+    }
+
+    const list = [...revisions];
+    (async () => {
+      try {
+        const entries = await repository.logRevisions(
+          list,
+          repository.getRepositoryRoot() ?? undefined
+        );
+        const found = new Set<string>();
+        for (const entry of entries) {
+          this._messageCache.set(
+            this.messageKey(repository, entry.revision),
+            entry.msg ?? ""
+          );
+          found.add(entry.revision);
+        }
+        for (const revision of list) {
+          if (!found.has(revision)) {
+            this._messageFailures.add(this.messageKey(repository, revision));
+          }
+        }
+      } catch {
+        for (const revision of list) {
+          this._messageFailures.add(this.messageKey(repository, revision));
+        }
+      }
+
+      // Re-render so the message appears without waiting for the cursor to move.
+      for (const visible of window.visibleTextEditors) {
+        if (visible.document.uri.fsPath === fsPath) {
+          this.updateDecoration(visible, visible === window.activeTextEditor);
+        }
+      }
+    })();
+  }
+
+  private messageKey(repository: Repository, revision: string): string {
+    return `${repository.root}\u0000${revision}`;
+  }
+
+  private withMessage(info: ISvnBlameInfo, uri: Uri): ISvnBlameInfo {
+    if (info.message !== undefined || !info.revision) {
+      return info;
+    }
+    const repository = this._sourceControlManager.getRepository(uri);
+    if (!repository) {
+      return info;
+    }
+    const cached = this._messageCache.get(
+      this.messageKey(repository, info.revision)
+    );
+    if (cached === undefined) {
+      return info;
+    }
+    return { ...info, message: cached };
+  }
+
+  private updateDecoration(editor: TextEditor, updateStatusBar: boolean): void {
     const doc = editor.document;
     if (!this.isEnabled() || doc.uri.scheme !== "file") {
       editor.setDecorations(this._decorationType, []);
+      if (updateStatusBar) {
+        this.hideStatusBar();
+      }
       return;
     }
 
     const blameData = this._cache.get(doc.uri.fsPath);
     if (!blameData) {
       editor.setDecorations(this._decorationType, []);
+      if (updateStatusBar) {
+        this.hideStatusBar();
+      }
       return;
     }
 
     const line = editor.selection.active.line;
     const mapped = this.savedLine(doc.uri.fsPath, line);
+    const info = mapped >= 0 ? blameData[mapped] : undefined;
 
     let text: string;
-    if (mapped < 0) {
-      // A line written by the in-flight edits: attributing it to whoever
-      // committed the neighboring code is a lie.
+    if (!info || !info.revision) {
+      // A line written by the in-flight edits (mapped < 0), or a committed
+      // file's locally modified line whose blame entry has no `<commit>`:
+      // attributing it to whoever committed neighboring code would be a lie.
       text = l10n.t("Not committed yet");
-    } else {
-      const info = blameData[mapped];
-      if (!info || !info.revision) {
-        editor.setDecorations(this._decorationType, []);
-        return;
+      if (updateStatusBar) {
+        this.updateStatusBar(undefined, doc.uri);
       }
+    } else {
       text = info.author
         ? `${info.author} • r${info.revision}`
         : `r${info.revision}`;
+      if (updateStatusBar) {
+        this.updateStatusBar(info, doc.uri);
+      }
     }
 
     let lineEnd: Range;
@@ -250,6 +370,9 @@ export class InlineBlameProvider implements Disposable {
       );
     } catch {
       editor.setDecorations(this._decorationType, []);
+      if (updateStatusBar) {
+        this.hideStatusBar();
+      }
       return;
     }
 
@@ -261,7 +384,56 @@ export class InlineBlameProvider implements Disposable {
         }
       }
     };
+    if (info && info.revision) {
+      decoration.hoverMessage = createBlameHover(
+        this.withMessage(info, doc.uri),
+        {
+          fileUri: doc.uri,
+          includeTraceLinks: false
+        }
+      );
+    }
     editor.setDecorations(this._decorationType, [decoration]);
+  }
+
+  /**
+   * Reflect the current line's blame in the global status bar, e.g.
+   * `$(person) alice • r123`. Clicking opens the diff that revision made to
+   * this file.
+   */
+  private updateStatusBar(info: ISvnBlameInfo | undefined, uri: Uri): void {
+    if (!info || !info.revision) {
+      this._statusBarItem.text = `$(person) ${l10n.t("Not committed yet")}`;
+      this._statusBarItem.tooltip = l10n.t(
+        "This line has no committed revision yet."
+      );
+      this._statusBarItem.command = undefined;
+      this._statusBarItem.show();
+      return;
+    }
+
+    const label = info.author
+      ? `${info.author} • r${info.revision}`
+      : `r${info.revision}`;
+    this._statusBarItem.text = `$(person) ${label}`;
+    this._statusBarItem.command = {
+      command: "svn.blame.openRevisionDiff",
+      title: l10n.t("Open Revision Changes"),
+      arguments: [{ revision: info.revision, file: uri.toString() }]
+    };
+
+    this._statusBarItem.tooltip = createBlameHover(
+      this.withMessage(info, uri),
+      {
+        fileUri: uri,
+        includeTraceLinks: false
+      }
+    );
+    this._statusBarItem.show();
+  }
+
+  private hideStatusBar(): void {
+    this._statusBarItem.hide();
   }
 
   private refreshAll(): void {
@@ -269,11 +441,15 @@ export class InlineBlameProvider implements Disposable {
       for (const editor of window.visibleTextEditors) {
         editor.setDecorations(this._decorationType, []);
       }
+      this.hideStatusBar();
       return;
     }
     for (const editor of window.visibleTextEditors) {
       this.ensureBlame(editor);
-      this.updateDecoration(editor);
+      this.updateDecoration(editor, editor === window.activeTextEditor);
+    }
+    if (!window.activeTextEditor) {
+      this.hideStatusBar();
     }
   }
 
@@ -281,6 +457,7 @@ export class InlineBlameProvider implements Disposable {
     if (this._debounceTimer) {
       clearTimeout(this._debounceTimer);
     }
+    this._statusBarItem.hide();
     this._disposables.forEach(d => d.dispose());
   }
 }

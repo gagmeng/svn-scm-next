@@ -2,6 +2,10 @@
 
 > **SVN-Next** is a modified version of [johnstoncode.svn-scm](https://github.com/JohnstonCode/svn-scm) with additional features and updated dependencies for newer versions of VSCode and Node.js.
 
+## Documentation
+
+- **[用户使用指南 / User Guide (Chinese)](docs/%E7%94%A8%E6%88%B7%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md)** — a full illustrated walkthrough of every SVN-Next feature (2.28.0), with 161 screenshots captured from a real VS Code 1.120.0 host and a local SVN repository. Covers the SCM panel, staging area, changelists, branches & merges, checkout, patches, log table, incoming changes, blame, locks, property editing, conflict handling, AI features, settings export/import, and known limitations.
+
 ## What's Different
 
 ### 1. Ignore VSCode Exclude Rules
@@ -258,6 +262,42 @@ Two more uses of the configured language model (see `svn.ai.*`):
 
 `preMerge`/`postMerge`, `preSwitch`/`postSwitch` and `prePatch`/`postPatch` join the existing hook points, with the same semantics: pre hooks gate the operation, post-hook failures surface as warnings only. A `--dry-run` patch preview does not fire hooks (nothing is modified).
 
+### 29. Explorer Context Menu: Update / Commit / Diff with BASE / Create Patch
+
+Right-click any file or folder in the VS Code Explorer (single or multi-select) for SVN actions that used to require the SCM view:
+
+- **Update** — runs `svn update` only on the selected paths (unversioned/ignored entries are skipped, a file plus its parent folder are de-duplicated).
+- **Commit…** — commits the selected paths only, including both ends of uncommitted moves/renames and newly added parent folders; untracked targets are reported, and an empty selection shows no empty commit dialog.
+- **Diff with BASE** — compares the selection against BASE; missing files/folders are diffed as deletions against the empty side, moved/replaced entries are handled too.
+- **Create Patch…** — writes the `svn diff` of the selected paths (including deletions) to a `.patch`/`.diff` file.
+
+### 30. Blame Hover & Revision Changes
+
+- **Hover tooltip** — hovering a blame line shows **Revision / Author / Date / Message** (the commit message is fetched in one batched `svn log` and cached per revision) and an **Open Revision Changes** link that opens the real side-by-side diff of that revision for the file (the first revision is diffed against the empty side; moved files fall back to the local working copy).
+- **Blame tab links** — the blame tab additionally offers **Trace previous revision** and **Trace from previous revision** directly from the hover card; revision 1 hides the previous link.
+- **Inline blame** — the end-of-line annotation (`author • rN`) is now a status-bar item that opens the revision changes on click; uncommitted lines show `Not committed yet`.
+- **Binary files** — `svn blame` that reports `Skipping binary file` is retried with `--force`.
+
+### 31. Out-of-Date Commit Recovery
+
+When a commit fails because the working copy is out of date (`E155011` / `E160028` / `E170004`), the extension offers a modal choice instead of a raw error: **Update and Retry** (updates, then retries the commit once), **Update Only**, or **Cancel**. A second failure falls back to the normal error path. Covered for single-file, change, and batch commits.
+
+### 32. Configurable Command Timeouts
+
+Every spawned `svn` process now has a timeout, configurable by command category:
+
+| Setting | Default | Applies to |
+|---|---|---|
+| `svn.timeout.local` | `120000` | local commands (status, info, diff, …) |
+| `svn.timeout.network` | `300000` | commands that talk to the server (update, commit, log, blame, …) |
+| `svn.timeout.status` | `120000` | status scans (remote change checks use `network`) |
+
+`0` disables the timeout. On timeout the `svn` process is terminated and the operation reports `SVN operation timed out. Check your network connection or working copy state.`
+
+### 33. Status Bar: Current Revision & Live Operation State
+
+- The branch item shows `$(git-branch) branch@rNNN` (revision read from the working copy after the branch switch completes), with a tooltip naming the current revision, and `(Switching)` while a switch runs.
+- The sync item shows localized progress/state text (`Switching branch…`, `Updating Revision...`, `Checking remote updates...`, `Running: {0}`, `Need cleanup`, `Incomplete (Need finish checkout)`, …) instead of only hardcoded English.
 ---
 
 ![GitHub Workflow Status (with branch)](https://img.shields.io/github/actions/workflow/status/gagmeng/svn-scm-next/main.yml?branch=master)
@@ -287,6 +327,8 @@ If you use [TortoiseSVN](https://tortoisesvn.net/), make sure the option
 ## [Contributors](https://github.com/gagmeng/svn-scm-next/graphs/contributors)
 
 # Features
+
+> 📖 For a screenshot-by-screenshot walkthrough of every feature below, see the **[用户使用指南 / User Guide (Chinese)](docs/%E7%94%A8%E6%88%B7%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md)**.
 
 ### Checkout
 
@@ -332,6 +374,21 @@ Here are all of the extension settings with their default values. To change any 
 <!--begin-settings-->
 ```js
 {
+  // Enable AI-powered commit message generation using VS Code Language Model API (e.g., GitHub Copilot)
+  "svn.ai.enabled": true,
+
+  // How many recent commit messages are fed to the AI as style examples (0 disables).
+  "svn.ai.historyCount": 10,
+
+  // Specify the language model to use in 'vendor/family' format (e.g., 'copilot/gpt-4o'). Leave null to auto-select the first available model.
+  "svn.ai.model": null,
+
+  // Custom prompt template for AI commit message generation. Use '{diff}' as placeholder for the diff content and '{language}' for the current VS Code locale (e.g., 'zh-cn', 'en'). Leave null to use the default prompt.
+  "svn.ai.prompt": null,
+
+  // Include recent commit messages in the AI prompt so the generated message matches the repository's writing style.
+  "svn.ai.useHistoryStyle": true,
+
   // Whether auto refreshing is enabled
   "svn.autorefresh": true,
 
@@ -345,7 +402,7 @@ Here are all of the extension settings with their default values. To change any 
   "svn.commit.template": "",
 
   // Set file to status resolved after fix conflicts
-  "svn.conflicts.autoResolve": null,
+  "svn.conflicts.autoResolve": false,
 
   // Encoding of svn output if the output is not utf-8. When this parameter is null, the encoding is automatically detected. Example: 'windows-1252'.
   "svn.default.encoding": null,
@@ -372,7 +429,7 @@ Here are all of the extension settings with their default values. To change any 
   "svn.enabled": true,
 
   // Try the experimental encoding detection
-  "svn.experimental.detect_encoding": null,
+  "svn.experimental.detect_encoding": false,
 
   // Priority of encoding
   "svn.experimental.encoding_priority": [],
@@ -383,14 +440,23 @@ Here are all of the extension settings with their default values. To change any 
   // Use garavatar icons in log viewers
   "svn.gravatars.enabled": true,
 
+  // Hook commands for SVN operations. Each hook has a 'hook' name (e.g., preAdd, postAdd, preRemove, postRemove, preCommit, postCommit, preRevert, postRevert, preUpdate, postUpdate) and a 'command' to execute. Supports variables: $(file), $(fileName), $(fileBaseName), $(fileExt), $(fileDir), $(files), $(cwd), $(svnPath).
+  "svn.hooks.commands": [],
+
   // Ignores the warning when SVN is missing
-  "svn.ignoreMissingSvnWarning": null,
+  "svn.ignoreMissingSvnWarning": false,
 
   // List of SVN repositories to ignore.
   "svn.ignoreRepositories": null,
 
   // Ignores the warning when working copy is too old
-  "svn.ignoreWorkingCopyIsTooOld": null,
+  "svn.ignoreWorkingCopyIsTooOld": false,
+
+  // Show incoming changes as a folder tree instead of a flat list
+  "svn.incomingChanges.treeView": true,
+
+  // Show inline blame (author and revision) at the end of the current line in file editors.
+  "svn.inlineBlame.enabled": true,
 
   // Regex to detect path for 'branches' in SVN URL, 'null' to disable. Subpath use 'branches/[^/]+/([^/]+)(/.*)?' (Ex.: 'branches/...', 'versions/...')
   "svn.layout.branchesRegex": "branches/([^/]+)(/.*)?",
@@ -420,7 +486,7 @@ Here are all of the extension settings with their default values. To change any 
   "svn.multipleFolders.depth": 4,
 
   // Allow to find subfolders using SVN
-  "svn.multipleFolders.enabled": null,
+  "svn.multipleFolders.enabled": false,
 
   // Folders to ignore using SVN
   "svn.multipleFolders.ignore": ["**/.git","**/.hg","**/vendor","**/node_modules"],
@@ -432,13 +498,13 @@ Here are all of the extension settings with their default values. To change any 
   "svn.previousCommitsUser": null,
 
   // Refresh remote changes on refresh command
-  "svn.refresh.remoteChanges": null,
+  "svn.refresh.remoteChanges": false,
 
   // Set the interval in seconds to check changed files on remote repository and show in statusbar. 0 to disable
   "svn.remoteChanges.checkFrequency": 300,
 
   // Show the output window when the extension starts
-  "svn.showOutput": null,
+  "svn.showOutput": false,
 
   // Show the update message when update is run
   "svn.showUpdateMessage": true,
@@ -447,16 +513,19 @@ Here are all of the extension settings with their default values. To change any 
   "svn.sourceControl.changesLeftClick": "open diff"  // values: ["open","open diff"],
 
   // Combine the svn external in the main if is from the same server.
-  "svn.sourceControl.combineExternalIfSameServer": null,
+  "svn.sourceControl.combineExternalIfSameServer": false,
 
   // Allow to count unversioned files in status count
   "svn.sourceControl.countUnversioned": true,
 
   // Hide unversioned files in Source Control UI
-  "svn.sourceControl.hideUnversioned": null,
+  "svn.sourceControl.hideUnversioned": false,
 
   // Ignore unversioned files like .gitignore, Configuring this will overlook the default ignore rule
   "svn.sourceControl.ignore": [],
+
+  // Ignore VSCode's 'files.exclude' settings, only use SVN's own ignore rules. This prevents files hidden by VSCode's file explorer from being excluded from SVN operations.
+  "svn.sourceControl.ignoreFilesExclude": false,
 
   // Changelists to ignore on commit
   "svn.sourceControl.ignoreOnCommit": ["ignore-on-commit"],
@@ -464,11 +533,20 @@ Here are all of the extension settings with their default values. To change any 
   // Changelists to ignore on status count
   "svn.sourceControl.ignoreOnStatusCount": ["ignore-on-commit"],
 
-  // Set to ignore externals definitions on update (add --ignore-externals)
-  "svn.update.ignoreExternals": true,
+  // Ignore VSCode's 'search.exclude' settings, only use SVN's own ignore rules. This prevents files excluded from VSCode's search from being excluded from SVN operations.
+  "svn.sourceControl.ignoreSearchExclude": false,
 
-  // Custom hooks for SVN commands. preCommit hooks that exit with a non-zero code will abort the commit.
-  "svn.hooks.commands": []
+  // Timeout in milliseconds for local SVN commands (status, info, diff, etc.). 0 disables the timeout.
+  "svn.timeout.local": 120000,
+
+  // Timeout in milliseconds for SVN commands that contact the repository server (update, commit, log, blame, etc.). 0 disables the timeout.
+  "svn.timeout.network": 300000,
+
+  // Timeout in milliseconds for SVN status scans, including remote change checks. 0 disables the timeout.
+  "svn.timeout.status": 120000,
+
+  // Set to ignore externals definitions on update (add --ignore-externals)
+  "svn.update.ignoreExternals": true
 }
 ```
 <!--end-settings-->

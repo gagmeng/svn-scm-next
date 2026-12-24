@@ -177,7 +177,16 @@ export interface IFileStatus {
   props: string;
   path: string;
   changelist?: string;
+  /**
+   * For an added entry taking part in a move/rename: the old path. For a
+   * deleted entry kept for Explorer actions (`keepMovedDeleted`): the new
+   * path. Workspace-relative when move resolution was requested.
+   */
   rename?: string;
+  /** Resolved old path of a move, when SVN reports `moved-from`. */
+  movedFrom?: string;
+  /** Resolved new path of a move, when SVN reports `moved-to`. */
+  movedTo?: string;
   wcStatus: IWcStatus;
   commit?: {
     revision: string;
@@ -261,9 +270,10 @@ export interface ICpOptions extends SpawnOptions {
   signal?: AbortSignal;
   /**
    * Milliseconds before the spawned SVN process is killed and the call rejects
-   * with `ETIMEDOUT`. No timeout is applied unless the caller passes one:
-   * commit/update/checkout legitimately run for a long time, so only callers
-   * that must not hang (e.g. background status scans) set this.
+   * with `ETIMEDOUT`. When omitted, the timeout configured for the command's
+   * category (`svn.timeout.local` / `svn.timeout.network` /
+   * `svn.timeout.status`) applies; `0` disables it. An explicit value wins
+   * over the configuration.
    */
   timeout?: number;
 }
@@ -382,4 +392,8 @@ export interface LineChange {
 export interface ISvnBlameInfo {
   revision: string | undefined;
   author: string | undefined;
+  /** Commit date (ISO 8601 from `svn blame --xml`). */
+  date?: string;
+  /** Commit log message, filled lazily from `svn log` for hover. */
+  message?: string;
 }

@@ -26,14 +26,17 @@ export function collectCommitPaths(
     }
   };
 
+  const selectedResources = new Map<string, Resource>();
   for (const resource of resources) {
-    const file = resource.resourceUri.fsPath;
-    add(file);
-    if (resource.type === Status.ADDED && resource.renameResourceUri) {
-      add(resource.renameResourceUri.fsPath);
-    }
+    selectedResources.set(
+      repository.normalizeStageKey(resource.resourceUri.fsPath),
+      resource
+    );
+  }
+
+  const addAddedParents = (start: string) => {
     for (
-      let dir = path.dirname(file);
+      let dir = path.dirname(start);
       isDescendant(repository.root, dir);
       dir = path.dirname(dir)
     ) {
@@ -45,14 +48,35 @@ export function collectCommitPaths(
         break;
       }
       visited.add(key);
-      const parent = repository.getResourceFromFile(dir);
+      // Prefer a resource resolved live for this operation (its status query
+      // may know about an added directory the cached SCM model does not yet
+      // contain). Walk past non-added directories so a moved directory whose
+      // intermediate subdirectory is not reported as added is still found.
+      const parent =
+        selectedResources.get(key) ?? repository.getResourceFromFile(dir);
       if (parent?.type !== Status.ADDED) {
-        break;
+        continue;
       }
       add(dir);
       if (parent.renameResourceUri) {
         add(parent.renameResourceUri.fsPath);
       }
+    }
+  };
+
+  for (const resource of resources) {
+    const file = resource.resourceUri.fsPath;
+    add(file);
+    if (resource.renameResourceUri) {
+      // Renamed-added carries the old path; deleted-with-moved-to carries the
+      // new path. Both ends are required by `svn commit --depth empty`.
+      if (resource.type === Status.ADDED || resource.type === Status.DELETED) {
+        add(resource.renameResourceUri.fsPath);
+      }
+    }
+    addAddedParents(file);
+    if (resource.type === Status.DELETED && resource.renameResourceUri) {
+      addAddedParents(resource.renameResourceUri.fsPath);
     }
   }
   return [...paths.values()];

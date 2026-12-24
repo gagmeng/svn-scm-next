@@ -1,4 +1,4 @@
-import { Command, Disposable, Event, EventEmitter } from "vscode";
+import { Command, Disposable, Event, EventEmitter, l10n } from "vscode";
 import { Operation } from "../common/types";
 import { Repository } from "../repository";
 
@@ -7,6 +7,8 @@ interface ISyncStatusBarState {
   isOperationRunning: boolean;
   isStatusRemoteRunning: boolean;
   isSyncRunning: boolean;
+  /** True while the sync-like operation is a branch switch/new branch. */
+  isSwitchRunning: boolean;
   needCleanUp: boolean;
   remoteChangedFiles: number;
 }
@@ -17,6 +19,7 @@ export class SyncStatusBar {
     isOperationRunning: false,
     isStatusRemoteRunning: false,
     isSyncRunning: false,
+    isSwitchRunning: false,
     needCleanUp: false,
     remoteChangedFiles: 0
   };
@@ -47,9 +50,11 @@ export class SyncStatusBar {
   }
 
   private onOperationsChange(): void {
-    const isSyncRunning =
+    const isSwitchRunning =
       this.repository.operations.isRunning(Operation.SwitchBranch) ||
-      this.repository.operations.isRunning(Operation.NewBranch) ||
+      this.repository.operations.isRunning(Operation.NewBranch);
+    const isSyncRunning =
+      isSwitchRunning ||
       this.repository.operations.isRunning(Operation.Update) ||
       this.repository.operations.isRunning(Operation.Merge);
 
@@ -63,7 +68,8 @@ export class SyncStatusBar {
       ...this.state,
       isStatusRemoteRunning,
       isOperationRunning,
-      isSyncRunning
+      isSyncRunning,
+      isSwitchRunning
     };
   }
 
@@ -86,37 +92,43 @@ export class SyncStatusBar {
       command = "";
       icon = "$(sync~spin)";
       text = "";
-      tooltip = "Updating Revision...";
+      // Switching a branch also uses the sync icon, but calling it an update
+      // would hide what the click in the branch item next to it is doing.
+      tooltip = this.state.isSwitchRunning
+        ? l10n.t("Switching branch…")
+        : l10n.t("Updating Revision...");
     } else if (this.state.isStatusRemoteRunning) {
       command = "";
       icon = "$(sync~spin)";
       text = "";
-      tooltip = "Checking remote updates...";
+      tooltip = l10n.t("Checking remote updates...");
     } else if (this.state.isOperationRunning) {
       const running = this.repository.operations.getRunningOperations();
       const opNames = running.map(op => op.toString()).join(", ");
       command = "";
       icon = "$(sync~spin)";
-      text = opNames || "Running";
-      tooltip = opNames ? `Running: ${opNames}` : "Running...";
+      text = opNames || l10n.t("Running");
+      tooltip = opNames
+        ? l10n.t("Running: {0}", opNames)
+        : l10n.t("Running...");
     } else if (this.state.needCleanUp) {
       command = "svn.cleanup";
       icon = "$(alert)";
-      text = "Need cleanup";
-      tooltip = "Run cleanup command";
+      text = l10n.t("Need cleanup");
+      tooltip = l10n.t("Run cleanup command");
     } else if (this.state.isIncomplete) {
       command = "svn.finishCheckout";
       icon = "$(issue-reopened)";
-      text = "Incomplete (Need finish checkout)";
-      tooltip = "Run update to complete";
+      text = l10n.t("Incomplete (Need finish checkout)");
+      tooltip = l10n.t("Run update to complete");
     } else if (this.state.remoteChangedFiles > 0) {
       icon = "$(cloud-download)";
       command = "svn.update";
-      tooltip = "Update Revision";
+      tooltip = l10n.t("Update Revision");
       text = `${this.state.remoteChangedFiles}↓`;
     } else {
       command = "svn.update";
-      tooltip = "Update Revision";
+      tooltip = l10n.t("Update Revision");
     }
 
     return {

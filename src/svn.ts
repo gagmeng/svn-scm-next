@@ -10,6 +10,7 @@ import {
 } from "./common/types";
 import * as encodeUtil from "./encoding";
 import { configuration } from "./helpers/configuration";
+import { resolveSvnTimeout } from "./helpers/timeouts";
 import { parseInfoXml } from "./parser/infoParser";
 import SvnError from "./svnError";
 import { Repository } from "./svnRepository";
@@ -22,6 +23,12 @@ export const svnErrorCodes: { [key: string]: string } = {
   NotASvnRepository: "E155007",
   NotShareCommonAncestry: "E195012",
   WorkingCopyIsTooOld: "E155036",
+  /** `svn commit` failed because the working copy is not up to date. */
+  OutOfDate: "E155011",
+  /** SVN 1.9+: the file being committed is out of date. */
+  OutOfDateFile: "E160028",
+  /** Older SVN: the item being committed is out of date. */
+  OutOfDateItem: "E170004",
   /** Not an SVN error: the client process was killed after `options.timeout`. */
   TimedOut: "ETIMEDOUT",
   /** Not an SVN error: the caller aborted through `options.signal`. */
@@ -77,7 +84,7 @@ export function cpErrorHandler(
       err = new SvnError({
         error: err,
         message: "Failed to execute svn (ENOENT)",
-        svnErrorCode: "NotASvnRepository"
+        svnErrorCode: svnErrorCodes.NotASvnRepository
       });
     }
 
@@ -223,15 +230,11 @@ export class Svn {
     // a `--show-updates` call to an unreachable server) would otherwise keep
     // its promise pending forever. Every operation that awaits it then never
     // ends, `operations.isIdle()` stays false and automatic refresh silently
-    // stops working until the window is reloaded. Killing the process makes
-    // the operation finish with an error instead.
-    //
-    // No default: `checkout`, `update`, `commit` and a wide `svn log` are
-    // legitimately slow, and killing them mid-flight would leave a half-done
-    // working copy or a locked one. Callers that must not hang (background
-    // status scans) pass an explicit `options.timeout`.
+    // stops working until the window is reloaded. Kill it after the
+    // configurable budget (local / network / status categories); an explicit
+    // `options.timeout` still wins, and `0` disables the timeout.
     let timedOut = false;
-    const timeoutMs = options.timeout ?? 0;
+    const timeoutMs = options.timeout ?? resolveSvnTimeout(args);
     const timeoutHandle =
       timeoutMs > 0
         ? setTimeout(() => {
@@ -420,10 +423,11 @@ export class Svn {
     const disposables: IDisposable[] = [];
 
     // Same rationale as `exec`: a hung `svn cat` or `svn diff` would leave the
-    // promise pending forever and keep the corresponding operation counted, so
-    // the caller can bound it. Off by default for the slow commands.
+    // promise pending forever and keep the corresponding operation counted.
+    // Uses the same configurable timeout categories, with an explicit
+    // `options.timeout` taking precedence.
     let timedOut = false;
-    const timeoutMs = options.timeout ?? 0;
+    const timeoutMs = options.timeout ?? resolveSvnTimeout(args);
     const timeoutHandle =
       timeoutMs > 0
         ? setTimeout(() => {

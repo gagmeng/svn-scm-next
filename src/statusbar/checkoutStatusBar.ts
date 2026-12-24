@@ -1,4 +1,4 @@
-import { Command, Disposable, Event, EventEmitter } from "vscode";
+import { Command, Disposable, Event, EventEmitter, l10n } from "vscode";
 import { Operation } from "../common/types";
 import { Repository } from "../repository";
 
@@ -32,13 +32,25 @@ export class CheckoutStatusBar {
       this.repository.operations.isRunning(Operation.SwitchBranch) ||
       this.repository.operations.isRunning(Operation.NewBranch);
 
-    const title = `$(git-branch) ${this.repository.currentBranch}${
-      isSwitchRunning ? ` (Switching)` : ""
+    const branch = this.repository.currentBranch;
+    const revision = this.repository.currentRevision;
+    // `branch@rNNN` (TortoiseSVN / Nifty style): the revision is resolved from
+    // the same `svn info` as the branch, so a mixed-revision working copy
+    // still shows the base revision at a glance.
+    const label = revision ? `${branch}@r${revision}` : branch;
+
+    const title = `$(git-branch) ${label}${
+      isSwitchRunning ? ` ${l10n.t("(Switching)")}` : ""
     }`;
 
+    // Click semantics are kept apart from the sync/update item: this entry
+    // switches branches, while the adjacent `$(sync)` item updates the
+    // working copy (tooltips spell both out).
     return {
       command: "svn.switchBranch",
-      tooltip: "Switch Branch...",
+      tooltip: revision
+        ? l10n.t("Switch Branch… (current revision r{0})", revision)
+        : l10n.t("Switch Branch…"),
       title,
       arguments: [this.repository.sourceControl]
     };

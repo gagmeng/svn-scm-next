@@ -2,7 +2,7 @@
   "name": "svn-scm-next",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "2.27.0",
+  "version": "2.28.0",
   "publisher": "gagmeng",
   "engines": {
     "vscode": "^1.120.0"
@@ -675,6 +675,33 @@
         "command": "svn.timeline.copyMessage",
         "title": "%command.svn.timeline.copyMessage.title%",
         "category": "SVN"
+      },
+      {
+        "command": "svn.updateExplorer",
+        "title": "%command.svn.updateExplorer.title%",
+        "category": "SVN",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "svn.commitExplorer",
+        "title": "%command.svn.commitExplorer.title%",
+        "category": "SVN",
+        "icon": "$(check)"
+      },
+      {
+        "command": "svn.openChangeBaseExplorer",
+        "title": "%command.svn.openChangeBaseExplorer.title%",
+        "category": "SVN"
+      },
+      {
+        "command": "svn.createPatchExplorer",
+        "title": "%command.svn.createPatchExplorer.title%",
+        "category": "SVN"
+      },
+      {
+        "command": "svn.blame.openRevisionDiff",
+        "title": "%command.svn.blame.openRevisionDiff.title%",
+        "category": "SVN"
       }
     ],
     "menus": {
@@ -961,6 +988,26 @@
         },
         {
           "command": "svn.timeline.copyMessage",
+          "when": "false"
+        },
+        {
+          "command": "svn.updateExplorer",
+          "when": "false"
+        },
+        {
+          "command": "svn.commitExplorer",
+          "when": "false"
+        },
+        {
+          "command": "svn.openChangeBaseExplorer",
+          "when": "false"
+        },
+        {
+          "command": "svn.createPatchExplorer",
+          "when": "false"
+        },
+        {
+          "command": "svn.blame.openRevisionDiff",
           "when": "false"
         }
       ],
@@ -1280,6 +1327,26 @@
         }
       ],
       "explorer/context": [
+        {
+          "command": "svn.updateExplorer",
+          "group": "7_modification@0",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.commitExplorer",
+          "group": "7_modification@1",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.openChangeBaseExplorer",
+          "group": "7_modification@2",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.createPatchExplorer",
+          "group": "7_modification@3",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
         {
           "command": "svn.addToIgnoreExplorer",
           "group": "9_svn",
@@ -1742,6 +1809,24 @@
           "type": "boolean",
           "description": "%configuration.svn.inlineBlame.enabled.description%",
           "default": true
+        },
+        "svn.timeout.local": {
+          "type": "number",
+          "description": "%configuration.svn.timeout.local.description%",
+          "default": 120000,
+          "minimum": 0
+        },
+        "svn.timeout.network": {
+          "type": "number",
+          "description": "%configuration.svn.timeout.network.description%",
+          "default": 300000,
+          "minimum": 0
+        },
+        "svn.timeout.status": {
+          "type": "number",
+          "description": "%configuration.svn.timeout.status.description%",
+          "default": 120000,
+          "minimum": 0
         },
         "svn.ai.useHistoryStyle": {
           "type": "boolean",

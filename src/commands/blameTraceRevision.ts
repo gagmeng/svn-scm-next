@@ -10,13 +10,10 @@ export class BlameTraceRevision extends Command {
     this._blameProvider = blameProvider;
   }
 
-  public async execute(args?: { revision: string }): Promise<void> {
-    if (!args || !args.revision) {
-      // Fallback: get revision from current line
-      await this._blameProvider.traceRevision();
-      return;
-    }
-
-    await this._blameProvider.traceRevision();
+  public async execute(args?: {
+    revision?: string;
+    file?: string;
+  }): Promise<void> {
+    await this._blameProvider.traceRevision(args);
   }
 }

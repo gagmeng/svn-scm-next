@@ -31,7 +31,8 @@ import {
   ISvnPathChange,
   IStoredAuth,
   ISvnListItem,
-  ISvnBlameInfo
+  ISvnBlameInfo,
+  ISvnLogEntry
 } from "./common/types";
 import { debounce, globalSequentialize, memoize, throttle } from "./decorators";
 import { exists } from "./fs";
@@ -97,6 +98,7 @@ function shouldShowProgress(operation: Operation): boolean {
     case Operation.Show:
     case Operation.Info:
     case Operation.Patch:
+    case Operation.Blame:
       return false;
     default:
       return true;
@@ -122,6 +124,8 @@ export class Repository implements IRemoteRepository {
   public statusExternal: IFileStatus[] = [];
   private disposables: Disposable[] = [];
   public currentBranch = "";
+  /** Working-copy revision as last reported by `svn info` (for status bar). */
+  public currentRevision = "";
   public remoteChangedFiles: number = 0;
   public remoteChangeStatuses: IFileStatus[] = [];
   public isIncomplete: boolean = false;
@@ -419,7 +423,14 @@ export class Repository implements IRemoteRepository {
 
   @debounce(1000)
   private async onDidAnyFileChanged(e: Uri) {
-    await this.repository.updateInfo();
+    try {
+      await this.repository.updateInfo();
+    } catch (error) {
+      // This method runs from a debounced timer: an escaped rejection (for
+      // example `svn info` hitting svn.timeout.local) would surface as an
+      // unhandled promise rejection in the extension host.
+      console.warn("SVN: unable to refresh repository info", error);
+    }
     this._onDidChangeRepository.fire(e);
   }
 
@@ -861,14 +872,36 @@ export class Repository implements IRemoteRepository {
       }
     }
 
-    this._onDidChangeStatus.fire();
-
+    // Resolve branch and revision before notifying listeners: the status bar
+    // renders `branch@rNNN` from these values and used to show the previous
+    // branch until the next status change.
     this.currentBranch = await this.getCurrentBranch();
+    try {
+      this.currentRevision = this.svnInfo?.revision ?? "";
+    } catch {
+      this.currentRevision = "";
+    }
+
+    this._onDidChangeStatus.fire();
 
     // Update history provider refs after model state is ready
     this.historyProvider?.updateRefs().catch(() => {});
 
     return Promise.resolve();
+  }
+
+  /**
+   * Status of individual paths, without refreshing the SCM model.
+   *
+   * Explorer actions resolve their targets with this instead of reading the
+   * cached model, which can hide unversioned entries and is empty before the
+   * first scan finishes.
+   */
+  public async getStatusForPaths(
+    paths: string[],
+    depth: "empty" | "infinity" = "infinity"
+  ): Promise<IFileStatus[]> {
+    return this.repository.getStatusForPaths(paths, depth);
   }
 
   public getResourceFromFile(uri: string | Uri): Resource | undefined {
@@ -950,11 +983,31 @@ export class Repository implements IRemoteRepository {
 
   public async blame(
     filePath: string | Uri,
-    revision?: string
+    revision?: string,
+    force: boolean = false
   ): Promise<ISvnBlameInfo[]> {
     return this.run<ISvnBlameInfo[]>(Operation.Blame, () => {
-      return this.repository.blame(filePath, revision);
+      return this.repository.blame(filePath, revision, force);
     });
+  }
+
+  /**
+   * Log metadata for several revisions in one `svn log` call (blame hover).
+   * `quiet` skips the SCM progress notification: the blame views call this in
+   * the background after opening a file, where a flashing progress bar on
+   * every editor switch is noise rather than feedback.
+   */
+  public async logRevisions(
+    revisions: string[],
+    target?: string | Uri,
+    quiet = true
+  ): Promise<ISvnLogEntry[]> {
+    return this.run<ISvnLogEntry[]>(
+      Operation.Log,
+      () => this.repository.logRevisions(revisions, target),
+      false,
+      !quiet
+    );
   }
 
   public async addFiles(files: string[]) {
@@ -1023,12 +1076,17 @@ export class Repository implements IRemoteRepository {
 
   public async updateRevision(
     ignoreExternals: boolean = false,
-    cancellable: boolean = false
+    cancellable: boolean = false,
+    paths?: string[]
   ): Promise<string> {
     return this.run<string>(
       Operation.Update,
       async signal => {
-        const response = await this.repository.update(ignoreExternals, signal);
+        const response = await this.repository.update(
+          ignoreExternals,
+          signal,
+          paths
+        );
         if (!signal?.aborted) {
           this.updateRemoteChangedFiles();
         }
@@ -1539,7 +1597,9 @@ export class Repository implements IRemoteRepository {
      * wired to it. Operations that cannot be interrupted safely (commit, a
      * merge half-way through) simply ignore the signal.
      */
-    cancellable = false
+    cancellable = false,
+    /** The caller may turn off the progress notification (background work). */
+    showProgress = true
   ): Promise<T> {
     if (this.state !== RepositoryState.Idle) {
       throw new Error("Repository not initialized");
@@ -1603,7 +1663,7 @@ export class Repository implements IRemoteRepository {
       }
     };
 
-    if (!shouldShowProgress(operation)) {
+    if (!showProgress || !shouldShowProgress(operation)) {
       return run();
     }
 

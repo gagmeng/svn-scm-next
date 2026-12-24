@@ -12,10 +12,14 @@ import {
   window,
   ThemeColor
 } from "vscode";
-import { ISvnBlameInfo, SvnUriAction } from "./common/types";
+import { ISvnBlameInfo, ISvnLogEntryPath, SvnUriAction } from "./common/types";
 import { SourceControlManager } from "./source_control_manager";
 import { toSvnUri, fromSvnUri } from "./uri";
 import SvnError from "./svnError";
+import { Repository } from "./repository";
+import { createBlameHover } from "./blameHover";
+import { openEntryDiff } from "./historyView/common";
+import { ResourceKind } from "./pathNormalizer";
 
 /**
  * Consecutive revisions alternate between a shaded and an unshaded line
@@ -26,6 +30,30 @@ import SvnError from "./svnError";
  */
 const BLAME_COLOR_LINE_LIMIT = 5000;
 
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Compare two repository paths (`/trunk/a b.txt` from `svn log -v` and an
+ * encoded or backslash form built from a local file URI), ignoring leading
+ * slashes, encoding and platform path-case.
+ */
+function sameRepoPath(left: string, right: string): boolean {
+  const normalize = (value: string) =>
+    safeDecode(value).replace(/\\/g, "/").replace(/^\/+/, "");
+  const a = normalize(left);
+  const b = normalize(right);
+  if (process.platform === "win32") {
+    return a.toLowerCase() === b.toLowerCase();
+  }
+  return a === b;
+}
+
 interface BlameSession {
   documentUri: Uri; // The svn:// URI of the blame document, used to re-find the editor
   blameData: ISvnBlameInfo[];
@@ -33,6 +61,8 @@ interface BlameSession {
   fileUri: Uri;
   revision?: string;
   ready: boolean; // Whether decorations have been applied
+  /** True while a `svn log` enrichment is in flight for this session. */
+  enriching?: boolean;
 }
 
 export class BlameProvider implements Disposable {
@@ -41,6 +71,10 @@ export class BlameProvider implements Disposable {
   private _restoring: Set<string> = new Set(); // URIs currently being restored
   private _sourceControlManager: SourceControlManager;
   private _applying = false; // Guard against re-entrant applyDecorations
+  /** Commit messages keyed by repository root + revision. */
+  private _messageCache = new Map<string, string>();
+  /** Failed lookup marker: revision has no message or the log call failed. */
+  private _messageFailures = new Set<string>();
 
   constructor(sourceControlManager: SourceControlManager) {
     this._sourceControlManager = sourceControlManager;
@@ -163,15 +197,24 @@ export class BlameProvider implements Disposable {
     };
     this._sessions.set(existingUriStr, session);
 
-    await commands.executeCommand<void>("vscode.open", uri, { preview: true });
-    editor = window.activeTextEditor;
-
-    if (!editor) {
-      this._sessions.delete(uri.toString());
-      return;
-    }
+    const cleanupSession = () => {
+      if (this._sessions.get(existingUriStr) === session) {
+        this._sessions.delete(existingUriStr);
+        this.updateBlameContext();
+      }
+    };
 
     try {
+      await commands.executeCommand<void>("vscode.open", uri, {
+        preview: true
+      });
+      editor = window.activeTextEditor;
+
+      if (!editor) {
+        cleanupSession();
+        return;
+      }
+
       // Use the full range for blame, single revision for file content
       const blameData = await repository.blame(fileUri, blameRevision);
 
@@ -180,7 +223,12 @@ export class BlameProvider implements Disposable {
       session.blameData = blameData;
 
       this.applyDecorations(editor, blameData, session);
+      this.enrichMessages(session, repository);
     } catch (err) {
+      // A failed blame must not leave the placeholder session behind:
+      // `isBlameActive`, the editor context keys and the restore logic all
+      // key off `_sessions`, and would treat an empty tab as an active blame.
+      cleanupSession();
       let msg: string;
       if (err instanceof SvnError) {
         msg = err.stderrFormated || err.stderr || err.message;
@@ -192,30 +240,70 @@ export class BlameProvider implements Disposable {
   }
 
   /**
-   * Trace (blame) at a specific revision from the current blame view
+   * Resolve the file and revision a trace action should use. The hover links
+   * pass the hovered line's revision as an argument (a hover can be read on a
+   * line other than the cursor's); without one, fall back to the cursor line
+   * of the active blame tab. Returns `undefined` (after telling the user why)
+   * when the line has no committed revision.
    */
-  public async traceRevision(): Promise<void> {
+  private resolveTraceTarget(args?: {
+    revision?: string;
+    file?: string;
+  }): { fileUri: Uri; revision: string } | undefined {
     const editor = window.activeTextEditor;
-    if (!editor) {
+    const session = editor ? this.getSessionForEditor(editor) : undefined;
+    const argRevision =
+      args && typeof args.revision === "string" && args.revision.trim()
+        ? args.revision.trim()
+        : undefined;
+
+    if (argRevision) {
+      let fileUri: Uri | undefined;
+      if (args?.file) {
+        try {
+          fileUri = Uri.parse(args.file);
+        } catch {
+          fileUri = undefined;
+        }
+      }
+      if (!fileUri) {
+        fileUri = session?.fileUri;
+      }
+      if (!fileUri && editor?.document.uri.scheme === "file") {
+        fileUri = editor.document.uri;
+      }
+      if (!fileUri) {
+        return;
+      }
+      return { fileUri, revision: argRevision };
+    }
+
+    if (!editor || !session) {
       return;
     }
 
-    const session = this.getSessionForEditor(editor);
-    if (!session) {
-      return;
-    }
-
-    const line = editor.selection.active.line;
-    const blameInfo = session.blameData[line];
-
+    const blameInfo = session.blameData[editor.selection.active.line];
     if (!blameInfo || !blameInfo.revision) {
       window.showInformationMessage(l10n.t("No revision info for this line."));
       return;
     }
 
-    const revision = blameInfo.revision;
+    return { fileUri: session.fileUri, revision: blameInfo.revision };
+  }
 
-    if (revision === "1" || revision === "0") {
+  /**
+   * Trace (blame) at a specific revision from the current blame view
+   */
+  public async traceRevision(args?: {
+    revision?: string;
+    file?: string;
+  }): Promise<void> {
+    const target = this.resolveTraceTarget(args);
+    if (!target) {
+      return;
+    }
+
+    if (target.revision === "1" || target.revision === "0") {
       window.showInformationMessage(
         l10n.t("Already at the earliest revision.")
       );
@@ -223,33 +311,23 @@ export class BlameProvider implements Disposable {
     }
 
     // Blame the file up to this revision (full file content at that revision)
-    await this.showBlame(session.fileUri, `1:${revision}`);
+    await this.showBlame(target.fileUri, `1:${target.revision}`);
   }
 
   /**
    * Trace from the previous revision of the selected line
    * e.g. line is r123 → blame up to r122 (see what the file looked like before r123 changed it)
    */
-  public async tracePreviousRevision(): Promise<void> {
-    const editor = window.activeTextEditor;
-    if (!editor) {
+  public async tracePreviousRevision(args?: {
+    revision?: string;
+    file?: string;
+  }): Promise<void> {
+    const target = this.resolveTraceTarget(args);
+    if (!target) {
       return;
     }
 
-    const session = this.getSessionForEditor(editor);
-    if (!session) {
-      return;
-    }
-
-    const line = editor.selection.active.line;
-    const blameInfo = session.blameData[line];
-
-    if (!blameInfo || !blameInfo.revision) {
-      window.showInformationMessage(l10n.t("No revision info for this line."));
-      return;
-    }
-
-    const revision = parseInt(blameInfo.revision, 10);
+    const revision = parseInt(target.revision, 10);
 
     if (isNaN(revision) || revision <= 1) {
       window.showInformationMessage(
@@ -259,7 +337,7 @@ export class BlameProvider implements Disposable {
     }
 
     // Blame up to revision-1 (the state before this revision's changes)
-    await this.showBlame(session.fileUri, `1:${revision - 1}`);
+    await this.showBlame(target.fileUri, `1:${revision - 1}`);
   }
 
   /**
@@ -306,7 +384,7 @@ export class BlameProvider implements Disposable {
 
       const revDecorations: DecorationOptions[] = blameData.map((info, i) => ({
         range: new Range(i, 0, i, 0),
-        hoverMessage: this.createHoverMessage(info.revision, info.author),
+        hoverMessage: this.createHoverMessage(info, session),
         renderOptions: {
           before: {
             contentText: info.revision ? `r${info.revision}` : "–"
@@ -409,7 +487,7 @@ export class BlameProvider implements Disposable {
     if (revDecoType) {
       const revDecorations: DecorationOptions[] = blameData.map((info, i) => ({
         range: new Range(i, 0, i, 0),
-        hoverMessage: this.createHoverMessage(info.revision, info.author),
+        hoverMessage: this.createHoverMessage(info, session),
         renderOptions: {
           before: {
             contentText: info.revision ? `r${info.revision}` : "–"
@@ -471,51 +549,244 @@ export class BlameProvider implements Disposable {
   }
 
   /**
-   * Create a hover message with command links
+   * Create a hover message with command links.
    */
   private createHoverMessage(
-    revision: string | undefined,
-    author: string | undefined
+    info: ISvnBlameInfo,
+    session: BlameSession
   ): MarkdownString {
-    const md = new MarkdownString(undefined, true);
-    // Only the two blame commands are trusted; arbitrary content in the
-    // revision or author fields can never turn into a command link.
-    md.isTrusted = {
-      enabledCommands: [
-        "svn.blame.traceRevision",
-        "svn.blame.tracePreviousRevision"
-      ]
-    };
+    const merged = this.withMessage(info, session);
+    return createBlameHover(merged, {
+      fileUri: session.fileUri,
+      includeTraceLinks: true
+    });
+  }
+
+  /** Copy of `info` with the cached commit message attached, if known. */
+  private withMessage(
+    info: ISvnBlameInfo,
+    session: BlameSession
+  ): ISvnBlameInfo {
+    if (info.message !== undefined || !info.revision) {
+      return info;
+    }
+    const repository = this._sourceControlManager.getRepository(
+      session.fileUri
+    );
+    if (!repository) {
+      return info;
+    }
+    const key = this.messageKey(repository, info.revision);
+    const cached = this._messageCache.get(key);
+    if (cached === undefined) {
+      return info;
+    }
+    return { ...info, message: cached };
+  }
+
+  private messageKey(repository: Repository, revision: string): string {
+    return `${repository.root}\u0000${revision}`;
+  }
+
+  /**
+   * Fetch commit messages for the revisions in a blame session in one
+   * `svn log` call and refresh the hover decorations when they arrive.
+   *
+   * Blame XML carries date and author but not the message; fetching one log
+   * entry per line would be hundreds of calls for a large file, so all
+   * distinct revisions are requested together and cached per repository.
+   */
+  private enrichMessages(session: BlameSession, repository: Repository): void {
+    if (session.enriching) {
+      return;
+    }
+
+    const revisions = new Set<string>();
+    for (const info of session.blameData) {
+      if (!info.revision) {
+        continue;
+      }
+      const key = this.messageKey(repository, info.revision);
+      if (!this._messageCache.has(key) && !this._messageFailures.has(key)) {
+        revisions.add(info.revision);
+      }
+    }
+
+    if (revisions.size === 0) {
+      return;
+    }
+
+    session.enriching = true;
+    const list = [...revisions];
+    // `svn log` accepts repeated -r options; keep batches bounded for very
+    // large histories.
+    const batches: string[][] = [];
+    for (let i = 0; i < list.length; i += 100) {
+      batches.push(list.slice(i, i + 100));
+    }
+
+    (async () => {
+      try {
+        for (const batch of batches) {
+          try {
+            // Blame only knows the local file, but `svn log` needs the
+            // repository root URL to return every revision's message (and to
+            // reach revisions that no longer exist at HEAD).
+            const entries = await repository.logRevisions(
+              batch,
+              repository.getRepositoryRoot() ?? undefined
+            );
+            const found = new Set<string>();
+            for (const entry of entries) {
+              this._messageCache.set(
+                this.messageKey(repository, entry.revision),
+                entry.msg ?? ""
+              );
+              found.add(entry.revision);
+            }
+            for (const revision of batch) {
+              if (!found.has(revision)) {
+                this._messageFailures.add(
+                  this.messageKey(repository, revision)
+                );
+              }
+            }
+          } catch {
+            for (const revision of batch) {
+              this._messageFailures.add(this.messageKey(repository, revision));
+            }
+          }
+        }
+      } finally {
+        session.enriching = false;
+      }
+
+      // Re-apply hover decorations so the message shows without waiting for
+      // the user to switch tabs.
+      for (const editor of window.visibleTextEditors) {
+        if (this.getSessionForEditor(editor) === session) {
+          this.reapplyDecorations(editor, session.blameData, session);
+        }
+      }
+    })();
+  }
+
+  /**
+   * Open the diff that a blame line's revision introduced (`svn diff -c REV`).
+   * Invoked from the blame hover (and inline blame hover) via the trusted
+   * `svn.blame.openRevisionDiff` command link.
+   */
+  public async openRevisionDiff(args?: {
+    revision?: string;
+    file?: string;
+  }): Promise<void> {
+    let revision = args?.revision;
+    let fileUri: Uri | undefined = args?.file
+      ? Uri.parse(args.file)
+      : undefined;
 
     if (!revision) {
-      md.appendMarkdown(`$(info) ${l10n.t("No blame info available")}`);
-      return md;
+      const editor = window.activeTextEditor;
+      if (!editor) {
+        return;
+      }
+      const session = this.getSessionForEditor(editor);
+      if (session) {
+        const line = editor.selection.active.line;
+        const info = session.blameData[line];
+        revision = info?.revision;
+        fileUri = fileUri ?? session.fileUri;
+      }
     }
 
-    md.appendMarkdown(`**${l10n.t("Revision")}:** r${revision}`);
-    if (author) {
-      md.appendMarkdown(`  \n**${l10n.t("Author")}:** `);
-      md.appendText(author);
+    if (!revision) {
+      window.showInformationMessage(l10n.t("No revision info for this line."));
+      return;
     }
 
-    md.appendMarkdown(`\n\n---\n\n`);
+    if (!fileUri) {
+      fileUri = window.activeTextEditor?.document.uri;
+    }
+    if (!fileUri) {
+      return;
+    }
 
-    const traceArgs = encodeURIComponent(JSON.stringify({ revision }));
-    md.appendMarkdown(
-      `[$(git-commit) ${l10n.t("Trace previous revision")}](command:svn.blame.traceRevision?${traceArgs})`
-    );
+    const repository = this._sourceControlManager.getRepository(fileUri);
+    if (!repository) {
+      window.showWarningMessage(
+        l10n.t("No SVN repository found for this file.")
+      );
+      return;
+    }
 
-    md.appendMarkdown(`  \n`);
+    try {
+      const parsed = repository
+        .getPathNormalizer()
+        .parse(fileUri.fsPath, ResourceKind.LocalFull);
+      // `/trunk/src/a.ts`: the form `svn log -v` reports and `openEntryDiff`
+      // expects. Derived from the file's remote URL so percent-encoded
+      // characters (spaces, Chinese file names) decode to the real path.
+      const repoRootPath = safeDecode(
+        Uri.parse(repository.getRepositoryRoot() ?? "").path
+      )
+        .replace(/\\/g, "/")
+        .replace(/\/+$/, "");
+      const remotePath = safeDecode(parsed.remoteFullPath.path).replace(
+        /\\/g,
+        "/"
+      );
+      const normalizedRemote =
+        process.platform === "win32" ? remotePath.toLowerCase() : remotePath;
+      const normalizedRoot =
+        process.platform === "win32"
+          ? repoRootPath.toLowerCase()
+          : repoRootPath;
+      let repoRelative =
+        normalizedRoot && normalizedRemote.startsWith(normalizedRoot)
+          ? remotePath.slice(repoRootPath.length)
+          : remotePath;
+      if (!repoRelative.startsWith("/")) {
+        repoRelative = "/" + repoRelative;
+      }
 
-    const prevRev = parseInt(revision, 10);
-    if (!isNaN(prevRev) && prevRev > 1) {
-      const prevArgs = encodeURIComponent(JSON.stringify({ revision }));
-      md.appendMarkdown(
-        `[$(arrow-left) ${l10n.t("Trace from previous revision")}](command:svn.blame.tracePreviousRevision?${prevArgs})`
+      // `svn log -v` on the repository root returns the paths touched by
+      // REV. Passing the repository-relative path as the log target does not
+      // work: svn interprets `/trunk/a.ts` as an absolute filesystem path on
+      // Windows (E155007) and cannot find files deleted at HEAD (E160013).
+      const entries = await repository.logRevisions(
+        [revision],
+        repository.getRepositoryRoot() ?? undefined
+      );
+      const entry = entries.find(e => e.revision === revision);
+      const changedPath = entry?.paths?.find((p: ISvnLogEntryPath) =>
+        sameRepoPath(p._, repoRelative)
+      );
+      if (entry && entry.paths?.length && !changedPath) {
+        window.showInformationMessage(
+          l10n.t("No changes in r{0} for this file.", revision)
+        );
+        return;
+      }
+      const decodedPath = changedPath?._ ?? repoRelative;
+      // `openEntryDiff` resolves the previous content through the path's own
+      // history (handling files added in this revision with an empty side)
+      // and opens a proper side-by-side diff editor.
+      await openEntryDiff(
+        repository,
+        decodedPath,
+        revision,
+        changedPath?.action ?? "M"
+      );
+    } catch (error) {
+      console.error("SVN: open revision diff failed", error);
+      window.showErrorMessage(
+        l10n.t(
+          "Could not open the changes of r{0}: {1}",
+          revision,
+          error instanceof Error ? error.message : String(error)
+        )
       );
     }
-
-    return md;
   }
 
   /**
@@ -648,6 +919,7 @@ export class BlameProvider implements Disposable {
       this._sessions.set(uriStr, session);
 
       this.applyDecorations(editor, blameData, session);
+      this.enrichMessages(session, repository);
       commands.executeCommand("setContext", "svnBlameActive", true);
     } catch {
       // Silently skip tabs that can't be restored

@@ -48,14 +48,18 @@ export class PathNormalizer {
     if (kind === ResourceKind.RemoteFull) {
       target = this.getFullRepoPathFromUrl(fpath);
     } else if (kind === ResourceKind.LocalFull) {
-      if (!path.isAbsolute(fpath)) {
+      // `path` is the POSIX flavour: on Windows a native absolute path such as
+      // `C:\wc\file.ts` is not POSIX-absolute, so check with the native module.
+      if (!nativepath.isAbsolute(fpath)) {
         throw new Error("Path isn't absolute");
       }
       if (this.checkoutRoot === undefined) {
         throw new Error("Local paths are not");
       }
+      // `nativepath.relative` yields `\` separators on Windows; remote paths
+      // are always POSIX-style.
       target = nativepath.relative(this.checkoutRoot.fsPath, fpath);
-      target = path.join(this.fromRootToBranch(), target);
+      target = path.join(this.fromRootToBranch(), target.replace(/\\/g, "/"));
     } else if (kind === ResourceKind.LocalRelative) {
       if (path.isAbsolute(fpath)) {
         throw new Error("Path is absolute");

@@ -159,5 +159,13 @@
   "command.svn.timeline.copyMessage.title": "Copy Commit Message",
   "command.svn.copyPermalink.title": "Copy URL at Current Revision",
   "command.svn.repolog.showPathLog.title": "Show log for path",
-  "command.svn.lock.title": "Get lock for current file"
+  "command.svn.lock.title": "Get lock for current file",
+  "configuration.svn.timeout.local.description": "Timeout in milliseconds for local SVN commands (status, info, diff, etc.). 0 disables the timeout.",
+  "configuration.svn.timeout.network.description": "Timeout in milliseconds for SVN commands that contact the repository server (update, commit, log, blame, etc.). 0 disables the timeout.",
+  "configuration.svn.timeout.status.description": "Timeout in milliseconds for SVN status scans, including remote change checks. 0 disables the timeout.",
+  "command.svn.updateExplorer.title": "Update",
+  "command.svn.commitExplorer.title": "Commit…",
+  "command.svn.openChangeBaseExplorer.title": "Diff with BASE",
+  "command.svn.createPatchExplorer.title": "Create Patch…",
+  "command.svn.blame.openRevisionDiff.title": "Open Revision Changes"
 }

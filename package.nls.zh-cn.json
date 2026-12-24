@@ -159,5 +159,13 @@
   "command.svn.timeline.copyMessage.title": "复制提交说明",
   "command.svn.copyPermalink.title": "复制当前版本的 URL",
   "command.svn.repolog.showPathLog.title": "显示路径日志",
-  "command.svn.lock.title": "锁定当前文件"
+  "command.svn.lock.title": "锁定当前文件",
+  "configuration.svn.timeout.local.description": "本地 SVN 命令（status、info、diff 等）的超时时间（毫秒）。设为 0 表示不限制。",
+  "configuration.svn.timeout.network.description": "需要连接仓库服务器的 SVN 命令（update、commit、log、blame 等）的超时时间（毫秒）。设为 0 表示不限制。",
+  "configuration.svn.timeout.status.description": "SVN 状态扫描（含远端变更检查）的超时时间（毫秒）。设为 0 表示不限制。",
+  "command.svn.updateExplorer.title": "更新",
+  "command.svn.commitExplorer.title": "提交…",
+  "command.svn.openChangeBaseExplorer.title": "与 BASE 比较",
+  "command.svn.createPatchExplorer.title": "创建补丁…",
+  "command.svn.blame.openRevisionDiff.title": "查看该修订的变更"
 }

@@ -23,6 +23,7 @@ import * as encodeUtil from "./encoding";
 import { exists, writeFile, stat, readdir } from "./fs";
 import { getBranchName } from "./helpers/branch";
 import { configuration } from "./helpers/configuration";
+import { getSvnTimeout } from "./helpers/timeouts";
 import { runHook, runPostHook } from "./helpers/hooks";
 import { getTextConflictInputs, parseInfoXml } from "./parser/infoParser";
 import { parseSvnList } from "./parser/listParser";
@@ -37,8 +38,158 @@ import {
   normalizePath,
   unwrap
 } from "./util";
+import * as xml2js from "xml2js";
+import { xml2jsParseSettings } from "./common/constants";
 import { matchAll } from "./util/globMatch";
 import { parseDiffXml } from "./parser/diffParser";
+
+const URL_TARGET_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+
+function isUrlTarget(file: string): boolean {
+  return URL_TARGET_PATTERN.test(file);
+}
+
+function isWorkingCopyKeyword(revision: string): boolean {
+  return ["BASE", "COMMITTED", "PREV"].includes(revision.toUpperCase());
+}
+
+/**
+ * Percent-encode one path segment of a repository URL. A Windows drive
+ * segment (`C:` in `file:///C:/...`) is kept verbatim: encoding the colon can
+ * make SVN treat the URL as a different repository on a lower-case drive.
+ */
+function encodeUrlSegment(segment: string, alreadyEncoded: boolean): string {
+  if (segment === "") {
+    return "";
+  }
+  if (/^[A-Za-z]:$/.test(segment)) {
+    return segment;
+  }
+  let decoded = segment;
+  if (alreadyEncoded) {
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      // A malformed `%` sequence is a literal character in the file name.
+    }
+  }
+  return encodeURIComponent(decoded);
+}
+
+/**
+ * Re-encode a repository URL string. `rawUrl` is already percent-encoded (it
+ * comes from `svn info` or a URI string), so each segment is decoded once
+ * before encoding: this turns a literal `%20` in a file name (`%2520` in the
+ * URL) back into `%2520`, while spaces, `@` and `#` are encoded the way SVN
+ * expects (`@` must not be left raw, or SVN splits it off as a peg revision).
+ */
+function encodeUrlString(rawUrl: string): string {
+  const match = rawUrl.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]*)(.*)$/);
+  if (!match) {
+    return rawUrl;
+  }
+  const prefix = match[1];
+  const segments = match[2]
+    .split("/")
+    .map(segment => encodeUrlSegment(segment, true));
+  return prefix + segments.join("/");
+}
+
+/**
+ * Encode a `Uri` that represents a repository URL. `Uri.path` is already
+ * decoded by VS Code, so segments are encoded without decoding again (a file
+ * name containing a literal `%20` stays `%2520`).
+ */
+function encodeUriAsUrl(uri: Uri): string {
+  const prefix = `${uri.scheme}://${uri.authority}`;
+  // `Uri.parse` splits a raw `#` or `?` in a file name off as fragment/query.
+  // `SvnRI.remoteFullPath` is built by concatenating a repository root with
+  // a `svn log` path, so such a file name arrives split and belongs back in
+  // the path before encoding.
+  const rawPath =
+    uri.path +
+    (uri.query ? `?${uri.query}` : "") +
+    (uri.fragment ? `#${uri.fragment}` : "");
+  const segments = rawPath
+    .split("/")
+    .map(segment => encodeUrlSegment(segment, false));
+  return prefix + segments.join("/");
+}
+
+function encodeRelativePath(relative: string): string {
+  return relative
+    .replace(/\\/g, "/")
+    .split("/")
+    .map(segment => encodeUrlSegment(segment, false))
+    .join("/");
+}
+
+function appendUrlPeg(url: string, peg: string): string {
+  return `${url}@${peg}`;
+}
+
+/**
+ * True when SVN could not find the path at the requested revision/URL, which
+ * is the only case worth retrying through the local working-copy path (SVN
+ * follows an uncommitted move there). Auth, lock and timeout failures must
+ * surface as-is.
+ */
+function isPathNotFoundError(stderr: string | undefined): boolean {
+  if (!stderr) {
+    return false;
+  }
+  return /W160013|E160013|E195012|W155010|E155010|E200009/.test(stderr);
+}
+
+/**
+ * Peg revisions to try for a repository URL. A range (`1:3`) is resolved
+ * against its end first, then its start: a file deleted at the end of the
+ * range still exists at the start. An empty peg revision means HEAD and is
+ * always written explicitly (`@HEAD`) so a literal `@` in the path cannot be
+ * parsed as the peg separator.
+ */
+function urlPegs(revision?: string): string[] {
+  if (!revision) {
+    return ["HEAD"];
+  }
+  if (isWorkingCopyKeyword(revision)) {
+    // Working-copy keywords are invalid for a URL; let SVN report the same
+    // keyword error while still guarding the path with a valid peg.
+    return ["HEAD"];
+  }
+  const parts = revision
+    .split(":")
+    .map(part => part.trim())
+    .filter(Boolean);
+  const pegs: string[] = [];
+  const add = (peg: string) => {
+    if (peg && !pegs.includes(peg)) {
+      pegs.push(peg);
+    }
+  };
+  if (parts.length > 1) {
+    add(parts[parts.length - 1]);
+    add(parts[0]);
+    add("HEAD");
+  } else if (parts.length === 1) {
+    add(parts[0]);
+  } else {
+    add("HEAD");
+  }
+  return pegs;
+}
+
+interface IResolvedTarget {
+  uri: Uri;
+  kind: "child" | "local" | "url";
+  /** Local path/relative path SVN can read, with `@` protected. */
+  localTarget?: string;
+  /** Unmodified working-copy relative path for URL construction. */
+  relativePath?: string;
+  /** Encoded repository URL without a peg revision. */
+  encodedUrl?: string;
+  documentPath?: string;
+}
 
 export class Repository {
   private _infoCache: {
@@ -73,7 +224,9 @@ export class Repository {
       fixPegRevision(this.workspaceRoot ? this.workspaceRoot : this.root)
     ]);
 
-    this._info = await parseInfoXml(result.stdout);
+    const parsed = await parseInfoXml(result.stdout);
+    this._info = parsed;
+    this._infoCache[""] = parsed;
   }
 
   public async exec(
@@ -138,8 +291,13 @@ export class Repository {
     // A status scan drives the SCM view: if its process hangs (a working copy
     // lock held elsewhere, or `--show-updates` against an unreachable server),
     // the operation never ends and automatic refresh stops for the session.
-    // The budget is generous enough for large working copies.
-    const result = await this.exec(args, { timeout: 120000 });
+    // The timeout comes from the "status" category (svn.timeout.status, or
+    // svn.timeout.network with --show-updates): a plain `status` scan is local,
+    // while `--show-updates` talks to the repository server.
+    const timeoutKind = params.checkRemoteChanges ? "network" : "status";
+    const result = await this.exec(args, {
+      timeout: getSvnTimeout(timeoutKind)
+    });
 
     const status: IFileStatus[] = await parseStatusXml(result.stdout);
 
@@ -155,6 +313,41 @@ export class Repository {
     }
 
     return status;
+  }
+
+  /**
+   * Live recursive status of specific working-copy targets
+   * (`--depth infinity --no-ignore`), with move/rename paths resolved to
+   * workspace-relative form and the deleted side of a moved entry kept.
+   *
+   * Used by Explorer context-menu commands instead of the cached SCM model,
+   * which can hide unversioned entries, lags behind edits, and only lists
+   * paths in a different shape than `svn status` needs. Folders are scanned
+   * recursively so every changed child (including unversioned ones) is
+   * available; the SCM model's `hideUnversioned` setting must not hide
+   * targets the user explicitly selected in the Explorer.
+   */
+  public async getStatusForPaths(
+    paths: string[],
+    depth: "empty" | "infinity" = "infinity"
+  ): Promise<IFileStatus[]> {
+    if (!paths || paths.length === 0) {
+      return [];
+    }
+
+    const targets = [
+      ...new Set(paths.map(file => this.removeAbsolutePath(file)))
+    ];
+    const result = await this.exec(
+      ["status", "--xml", "--depth", depth, "--no-ignore", ...targets],
+      { timeout: getSvnTimeout("status") }
+    );
+
+    return parseStatusXml(result.stdout, {
+      keepMovedDeleted: true,
+      resolveMovedPaths: true,
+      workspaceRoot: this.workspaceRoot
+    });
   }
 
   public get info(): ISvnInfo {
@@ -189,8 +382,16 @@ export class Repository {
     skipCache: boolean = false,
     isUrl: boolean = false
   ): Promise<ISvnInfo> {
-    if (!skipCache && this._infoCache[file]) {
-      return this._infoCache[file];
+    let cacheKey = file;
+    if (file) {
+      if (!isUrl) {
+        file = fixPathSeparator(file);
+      }
+      cacheKey = file;
+    }
+
+    if (!skipCache && this._infoCache[cacheKey]) {
+      return this._infoCache[cacheKey];
     }
 
     const args = ["info", "--xml"];
@@ -200,25 +401,31 @@ export class Repository {
     }
 
     if (file) {
-      if (!isUrl) {
-        file = fixPathSeparator(file);
-      }
       args.push(file);
     }
 
     const result = await this.exec(args);
+    const parsed = await parseInfoXml(result.stdout);
 
-    this._infoCache[file] = await parseInfoXml(result.stdout);
+    this._infoCache[cacheKey] = parsed;
+
+    // The working copy's own `svn info` is also the repository state the
+    // status bar and branch display read. After update/commit the cache is
+    // reset, so refresh `_info` too; otherwise `svnInfo.revision` stayed at
+    // the revision captured when the repository was opened.
+    if (cacheKey === "" && !revision && !isUrl) {
+      this._info = parsed;
+    }
 
     // Cache for 2 minutes
     setTimeout(
       () => {
-        this.resetInfoCache(file);
+        this.resetInfoCache(cacheKey);
       },
       2 * 60 * 1000
     );
 
-    return this._infoCache[file];
+    return parsed;
   }
 
   /**
@@ -247,7 +454,7 @@ export class Repository {
             ["-c", this.workspaceRoot],
             {
               encoding: "utf8",
-              timeout: 10000
+              timeout: getSvnTimeout("local")
             },
             (err, stdout) => {
               if (err) {
@@ -364,41 +571,233 @@ export class Repository {
     return changes;
   }
 
+  /**
+   * Classify a `cat`/`blame` target into a working-copy child, an external
+   * local path, or a repository URL, and build the strings SVN needs.
+   *
+   * A `file:` `Uri` that is not inside the working copy is a repository URL
+   * (`SvnRI.remoteFullPath` for a local `file://` repository); `blame` keeps
+   * treating such a `Uri` as a local path because its callers always pass
+   * working-copy files.
+   */
+  private resolveTarget(
+    file: string | Uri,
+    fileUriOutsideWorkspaceIsLocal: boolean
+  ): IResolvedTarget {
+    if (file instanceof Uri) {
+      if (file.scheme === "file") {
+        if (isDescendant(this.workspaceRoot, file.fsPath)) {
+          return this.childTarget(file, file.fsPath);
+        }
+        if (fileUriOutsideWorkspaceIsLocal) {
+          return {
+            uri: file,
+            kind: "local",
+            localTarget: fixPegRevision(file.fsPath),
+            documentPath: file.fsPath
+          };
+        }
+        return {
+          uri: file,
+          kind: "url",
+          encodedUrl: encodeUriAsUrl(file)
+        };
+      }
+      return {
+        uri: file,
+        kind: "url",
+        encodedUrl: encodeUriAsUrl(file)
+      };
+    }
+
+    if (isUrlTarget(file)) {
+      return {
+        uri: Uri.parse(file, true),
+        kind: "url",
+        encodedUrl: encodeUrlString(file)
+      };
+    }
+
+    const uri = Uri.file(file);
+    const localPath = fixPathSeparator(file);
+    if (this.workspaceRoot && isDescendant(this.workspaceRoot, localPath)) {
+      return this.childTarget(uri, localPath);
+    }
+    return {
+      uri,
+      kind: "local",
+      localTarget: fixPegRevision(localPath),
+      documentPath: uri.fsPath
+    };
+  }
+
+  private childTarget(uri: Uri, localPath: string): IResolvedTarget {
+    const relative = this.workspaceRelativePath(localPath);
+    return {
+      uri,
+      kind: "child",
+      relativePath: relative,
+      localTarget:
+        relative !== undefined
+          ? fixPegRevision(relative)
+          : this.removeAbsolutePath(localPath),
+      documentPath: uri.fsPath
+    };
+  }
+
+  private workspaceRelativePath(filePath: string): string | undefined {
+    const relative = path.relative(this.workspaceRoot, filePath);
+    if (
+      relative === "" ||
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    ) {
+      return undefined;
+    }
+    return relative;
+  }
+
+  private async branchUrlBase(
+    relative: string | undefined
+  ): Promise<string | undefined> {
+    if (!relative) {
+      return undefined;
+    }
+    let branchUrl: string | undefined;
+    try {
+      branchUrl = (await this.getInfo())?.url;
+    } catch {
+      branchUrl = undefined;
+    }
+    if (!branchUrl) {
+      return undefined;
+    }
+    return `${branchUrl.replace(/\/+$/, "")}/${encodeRelativePath(relative)}`;
+  }
+
+  /**
+   * Build the primary `svn cat` target and, for a working-copy child read at
+   * a historical revision, a local fallback.
+   *
+   * - `BASE` / `COMMITTED` / `PREV` are working-copy keywords; SVN rejects
+   *   them on a URL (E195002), so they keep the relative local path.
+   * - Historical revisions are read through the branch URL with a peg
+   *   revision. A deleted or renamed path no longer exists in the working
+   *   copy, and without a peg SVN looks it up at HEAD (`W160013`). Each path
+   *   segment is percent-encoded separately so spaces, `@`, `#` and literal
+   *   `%20` file names all survive.
+   * - A moved-but-uncommitted path does not exist in the repository at the
+   *   new location yet; the caller retries the local relative path with `-r`
+   *   (SVN follows the move history through the working copy).
+   */
+  private async catTarget(
+    file: string | Uri,
+    revision?: string
+  ): Promise<{
+    target: string;
+    fallbackTarget?: string;
+    uri: Uri;
+    documentPath?: string;
+  }> {
+    const resolved = this.resolveTarget(file, false);
+    if (resolved.kind === "url") {
+      return {
+        target: appendUrlPeg(resolved.encodedUrl!, urlPegs(revision)[0]),
+        uri: resolved.uri
+      };
+    }
+    if (resolved.kind === "local") {
+      return {
+        target: resolved.localTarget!,
+        uri: resolved.uri,
+        documentPath: resolved.documentPath
+      };
+    }
+
+    if (revision === undefined || isWorkingCopyKeyword(revision)) {
+      return {
+        target: resolved.localTarget!,
+        uri: resolved.uri,
+        documentPath: resolved.documentPath
+      };
+    }
+
+    const base = await this.branchUrlBase(resolved.relativePath);
+    if (base) {
+      return {
+        target: appendUrlPeg(base, urlPegs(revision)[0]),
+        fallbackTarget: resolved.localTarget,
+        uri: resolved.uri,
+        documentPath: resolved.documentPath
+      };
+    }
+    return {
+      target: resolved.localTarget!,
+      uri: resolved.uri,
+      documentPath: resolved.documentPath
+    };
+  }
+
+  /**
+   * Candidate `svn blame` targets, most specific URL first. A committed
+   * delete/rename is only visible through a URL pegged at a revision where
+   * the path still existed; an uncommitted move (or a locally replaced file)
+   * is the opposite, needing the local working-copy path or the URL at HEAD.
+   */
+  private async blameTargets(
+    file: string | Uri,
+    revision?: string
+  ): Promise<string[]> {
+    const resolved = this.resolveTarget(file, true);
+    if (resolved.kind === "url") {
+      const base = resolved.encodedUrl!;
+      return urlPegs(revision).map(peg => appendUrlPeg(base, peg));
+    }
+    if (resolved.kind === "local") {
+      return [resolved.localTarget!];
+    }
+
+    const targets: string[] = [];
+    const add = (target: string | undefined) => {
+      if (target && !targets.includes(target)) {
+        targets.push(target);
+      }
+    };
+
+    if (revision === undefined || isWorkingCopyKeyword(revision)) {
+      add(resolved.localTarget);
+      if (revision === undefined) {
+        const base = await this.branchUrlBase(resolved.relativePath);
+        if (base) {
+          // A locally replaced file has no pristine version; blame at HEAD
+          // still describes the last committed content.
+          add(appendUrlPeg(base, "HEAD"));
+        }
+      }
+      return targets;
+    }
+
+    const base = await this.branchUrlBase(resolved.relativePath);
+    if (base) {
+      for (const peg of urlPegs(revision)) {
+        add(appendUrlPeg(base, peg));
+      }
+    }
+    add(resolved.localTarget);
+    return targets;
+  }
+
   public async show(file: string | Uri, revision?: string): Promise<string> {
     const args = ["cat"];
-
-    let uri: Uri;
-    let filePath: string;
-
-    if (file instanceof Uri) {
-      uri = file;
-      filePath = file.toString(true);
-    } else {
-      uri = Uri.file(file);
-      filePath = file;
-    }
-
-    const isChild =
-      uri.scheme === "file" && isDescendant(this.workspaceRoot, uri.fsPath);
-
-    let target: string = filePath;
-
-    if (isChild) {
-      target = this.removeAbsolutePath(target);
-    }
+    const { target, fallbackTarget, uri, documentPath } = await this.catTarget(
+      file,
+      revision
+    );
 
     if (revision) {
       args.push("-r", revision);
-      if (
-        isChild &&
-        !["BASE", "COMMITTED", "PREV"].includes(revision.toUpperCase())
-      ) {
-        const info = await this.getInfo();
-        target = info.url + "/" + target.replace(/\\/g, "/");
-        // TODO move to SvnRI
-      }
     }
-
     args.push(target);
 
     /**
@@ -418,9 +817,11 @@ export class Repository {
       false
     );
 
-    const textDocument = workspace.textDocuments.find(
-      doc => normalizePath(doc.uri.fsPath) === normalizePath(filePath)
-    );
+    const textDocument = documentPath
+      ? workspace.textDocuments.find(
+          doc => normalizePath(doc.uri.fsPath) === normalizePath(documentPath)
+        )
+      : undefined;
 
     if (textDocument) {
       // A language-specific `[lang].files.encoding` overrides the general one
@@ -472,7 +873,24 @@ export class Repository {
       encoding = null;
     }
 
-    const result = await this.exec(args, { encoding });
+    let result;
+    try {
+      result = await this.exec(args, { encoding });
+    } catch (error) {
+      if (
+        fallbackTarget === undefined ||
+        !isPathNotFoundError(error instanceof SvnError ? error.stderr : "")
+      ) {
+        throw error;
+      }
+      // The URL could not resolve the path at this revision (for example a
+      // moved-but-uncommitted file at its new location). The local working
+      // copy follows move history through `-r`, so retry there.
+      result = await this.exec(
+        [args[0], ...args.slice(1, -1), fallbackTarget],
+        { encoding }
+      );
+    }
 
     return result.stdout;
   }
@@ -483,81 +901,152 @@ export class Repository {
    */
   public async blame(
     file: string | Uri,
-    revision?: string
+    revision?: string,
+    force: boolean = false
   ): Promise<ISvnBlameInfo[]> {
-    const args = ["blame"];
+    const args = ["blame", "--xml"];
 
-    let uri: Uri;
-
-    if (file instanceof Uri) {
-      uri = file;
-    } else {
-      uri = Uri.file(file);
+    if (force) {
+      args.push("--force");
     }
-
-    const isChild =
-      uri.scheme === "file" && isDescendant(this.workspaceRoot, uri.fsPath);
-
-    let target: string = uri.fsPath;
-
-    if (isChild) {
-      target = this.removeAbsolutePath(target);
-    }
-
     if (revision) {
       args.push("-r", revision);
-      if (
-        isChild &&
-        !["BASE", "COMMITTED", "PREV"].includes(revision.toUpperCase())
-      ) {
-        const info = await this.getInfo();
-        target = info.url + "/" + target.replace(/\\/g, "/");
-      }
     }
 
-    args.push(target);
+    const targets = await this.blameTargets(file, revision);
+    let lastError: unknown;
 
-    const result = await this.exec(args);
-
-    return this.parseBlameOutput(result.stdout);
-  }
-
-  /**
-   * Parse svn blame output.
-   * Format: "   revision author    date       line_content"
-   * Or with -g: "   revision author    date       line_content"
-   */
-  private parseBlameOutput(output: string): ISvnBlameInfo[] {
-    const lines = output.split(/\r?\n/);
-    const result: ISvnBlameInfo[] = [];
-
-    for (const line of lines) {
-      if (!line.trim()) {
+    for (const target of targets) {
+      let result;
+      try {
+        result = await this.exec([...args, target]);
+      } catch (error) {
+        lastError = error;
         continue;
       }
 
-      // SVN blame output format:
-      // "   12345 username       2024-01-15 10:30:00 +0800 (Mon, 15 Jan 2024) content"
-      // Or without date: "   12345 username    content"
-      // Or for binary/modified: "   -         -    -        content"
-      const match = line.match(/^\s*(\d+|-)\s+(\S+)\s+(.*)$/);
+      const blame = await this.parseBlameXml(result.stdout);
 
-      if (match) {
-        const revision = match[1];
-        const author = match[2];
-        result.push({
-          revision: revision === "-" ? undefined : revision,
-          author: author === "-" ? undefined : author
-        });
-      } else {
-        result.push({
-          revision: undefined,
-          author: undefined
-        });
+      // `svn blame` skips binary files unless --force is given, printing only
+      // a warning to stderr and an empty XML document on stdout. Retrying with
+      // --force makes blame (and the inline blame status bar) usable on binary
+      // or misdetected files instead of silently coming back empty.
+      if (
+        blame.length === 0 &&
+        !force &&
+        /Skipping binary file/i.test(result.stderr || "")
+      ) {
+        return this.blame(file, revision, true);
       }
+
+      return blame;
     }
 
-    return result;
+    if (lastError) {
+      throw lastError;
+    }
+    return [];
+  }
+
+  /**
+   * Parse `svn blame --xml`.
+   *
+   * XML carries the commit date and message links that the plain-text format
+   * makes awkward to split (author names and dates contain spaces). Every
+   * `<entry line-number=...>` becomes one array slot; a line without a
+   * committed revision (local edit) has no `<commit>` child.
+   */
+  private async parseBlameXml(output: string): Promise<ISvnBlameInfo[]> {
+    if (!output || !output.includes("<blame")) {
+      return [];
+    }
+
+    try {
+      const xml: any = await new Promise((resolve, reject) => {
+        xml2js.parseString(output, xml2jsParseSettings, (err, result) => {
+          if (err) {
+            reject(err);
+            return;
+          }
+          resolve(result);
+        });
+      });
+
+      const targets = Array.isArray(xml?.target)
+        ? xml.target
+        : xml?.target
+          ? [xml.target]
+          : [];
+      if (targets.length === 0) {
+        return [];
+      }
+
+      const target = targets[0];
+      const entries = Array.isArray(target.entry)
+        ? target.entry
+        : target.entry
+          ? [target.entry]
+          : [];
+      const result: ISvnBlameInfo[] = [];
+      for (const entry of entries) {
+        const commit = Array.isArray(entry?.commit)
+          ? entry.commit[0]
+          : entry?.commit;
+        const info: ISvnBlameInfo =
+          !commit || !commit.revision
+            ? { revision: undefined, author: undefined }
+            : {
+                revision: String(commit.revision),
+                author: commit.author ? String(commit.author) : undefined,
+                date: commit.date ? String(commit.date) : undefined
+              };
+
+        // Keep the array index aligned with the source line number: the XML
+        // attributes `line-number` start at 1, and a target can theoretically
+        // omit entries, which must not shift every following line.
+        const lineNumber = Number(entry?.lineNumber);
+        if (Number.isInteger(lineNumber) && lineNumber >= 1) {
+          const index = lineNumber - 1;
+          while (result.length < index) {
+            result.push({ revision: undefined, author: undefined });
+          }
+          result[index] = info;
+        } else {
+          result.push(info);
+        }
+      }
+
+      return result;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Fetch log metadata (date + message) for several revisions in one call.
+   * Used to enrich blame hover without one `svn log` per line.
+   */
+  public async logRevisions(
+    revisions: string[],
+    target?: string | Uri
+  ): Promise<ISvnLogEntry[]> {
+    const unique = [...new Set(revisions.filter(r => /^\d+$/.test(r)))];
+    if (unique.length === 0) {
+      return [];
+    }
+
+    const args = ["log", "--xml", "-v"];
+    for (const revision of unique) {
+      args.push("-r", revision);
+    }
+    if (target !== undefined) {
+      args.push(
+        fixPegRevision(target instanceof Uri ? target.toString(true) : target)
+      );
+    }
+
+    const result = await this.exec(args);
+    return parseSvnLog(result.stdout);
   }
 
   public async showBuffer(
@@ -565,42 +1054,37 @@ export class Repository {
     revision?: string
   ): Promise<Buffer> {
     const args = ["cat"];
-
-    let uri: Uri;
-    let filePath: string;
-
-    if (file instanceof Uri) {
-      uri = file;
-      filePath = file.toString(true);
-    } else {
-      uri = Uri.file(file);
-      filePath = file;
-    }
-
-    const isChild =
-      uri.scheme === "file" && isDescendant(this.workspaceRoot, uri.fsPath);
-
-    let target: string = filePath;
-
-    if (isChild) {
-      target = this.removeAbsolutePath(target);
-    }
+    const { target, fallbackTarget } = await this.catTarget(file, revision);
 
     if (revision) {
       args.push("-r", revision);
-      if (
-        isChild &&
-        !["BASE", "COMMITTED", "PREV"].includes(revision.toUpperCase())
-      ) {
-        const info = await this.getInfo();
-        target = info.url + "/" + target.replace(/\\/g, "/");
-        // TODO move to SvnRI
-      }
     }
-
     args.push(target);
 
-    const result = await this.execBuffer(args);
+    let result = await this.execBuffer(args);
+    if (
+      result.exitCode !== 0 &&
+      fallbackTarget !== undefined &&
+      isPathNotFoundError(result.stderr)
+    ) {
+      result = await this.execBuffer([
+        args[0],
+        ...args.slice(1, -1),
+        fallbackTarget
+      ]);
+    }
+
+    // `execBuffer` does not reject on a non-zero exit, so a failed `svn cat`
+    // would otherwise look like a successful read of empty output.
+    if (result.exitCode !== 0) {
+      throw new SvnError({
+        message: "Failed to execute svn cat",
+        stderr: result.stderr,
+        stderrFormated: result.stderr.replace(/^svn: E\d+: +/gm, ""),
+        exitCode: result.exitCode,
+        svnCommand: "cat"
+      });
+    }
 
     return result.stdout;
   }
@@ -993,12 +1477,18 @@ export class Repository {
 
   public async update(
     ignoreExternals: boolean = true,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    paths?: string[]
   ): Promise<string> {
+    const absolutePaths =
+      paths && paths.length > 0
+        ? paths.map(p => path.resolve(this.workspaceRoot, p))
+        : [this.workspaceRoot];
+
     await runHook(
       "pre",
       "update",
-      [this.workspaceRoot],
+      absolutePaths,
       this.workspaceRoot,
       this.svn.svnPath
     );
@@ -1008,13 +1498,22 @@ export class Repository {
       args.push("--ignore-externals");
     }
 
+    // An explicit path list updates only those targets (the Explorer context
+    // menu's Update on a file/folder); no paths keeps the historical behaviour
+    // of updating the whole working copy.
+    if (paths && paths.length > 0) {
+      for (const p of paths) {
+        args.push(this.removeAbsolutePath(p));
+      }
+    }
+
     const result = await this.exec(args, { signal });
 
     this.resetInfoCache();
 
     await runPostHook(
       "update",
-      [this.workspaceRoot],
+      absolutePaths,
       this.workspaceRoot,
       this.svn.svnPath
     );
@@ -1700,7 +2199,7 @@ export class Repository {
     Array<{ path: string; owner?: string; created?: string; comment?: string }>
   > {
     const result = await this.exec(["stat", "--xml", "--show-updates"], {
-      timeout: 120000
+      timeout: getSvnTimeout("network")
     });
     const status = await parseStatusXml(result.stdout);
     const locks: Array<{

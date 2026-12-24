@@ -110,5 +110,22 @@ suite("SVN URLs parsing", () => {
       const p4 = nm4.parse("/trunk/file.c");
       assert.equal(p4.localFullPath!.fsPath, "x:\\work\\rootd\\file.c");
     });
+
+    test("winpath LocalFull accepts native absolute paths", function () {
+      const p5 = nm4.parse("X:\\work\\rootd\\file.c", ResourceKind.LocalFull);
+      assert.equal(p5.remoteFullPath.path, "/trunk/file.c");
+      assert.equal(p5.localFullPath!.fsPath, "x:\\work\\rootd\\file.c");
+
+      const p6 = nm4.parse(
+        "X:\\work\\rootd\\src\\nested\\file.c",
+        ResourceKind.LocalFull
+      );
+      assert.equal(p6.remoteFullPath.path, "/trunk/src/nested/file.c");
+
+      assert.throws(
+        () => nm4.parse("relative/file.c", ResourceKind.LocalFull),
+        /Path isn't absolute/
+      );
+    });
   }
 });

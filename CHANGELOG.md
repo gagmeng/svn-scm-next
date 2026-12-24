@@ -1,3 +1,32 @@
+## 2.28.0 (2026-12-24)
+
+### Features
+
+* **Explorer context menu for SVN actions** — right-clicking files or folders in the VS Code Explorer (single or multi-select) now offers **Update**, **Commit…**, **Diff with BASE** and **Create Patch…** (`svn.updateExplorer`, `svn.commitExplorer`, `svn.openChangeBaseExplorer`, `svn.createPatchExplorer`), so the working copy can be driven without switching to the SCM view. Update touches only the selected paths (unversioned/ignored entries are skipped, parent and child selections are de-duplicated); Commit includes both ends of uncommitted moves/renames and newly added parent directories, warns about unversioned targets, and does not open an empty commit dialog; Diff with BASE and Create Patch handle missing files/folders as deletions against the empty side and resolve replaced/moved entries.
+* **Blame hover card and revision diff** — hovering a blame line shows **Revision**, **Author**, a localized **Date**, the commit **Message** (fetched in one batched `svn log` and cached per revision) and an **Open Revision Changes** link that opens the real side-by-side diff of that revision for the file. The blame tab's hover card also offers **Trace previous revision** / **Trace from previous revision**; revision 1 hides the previous link. The inline blame annotation (`author • rN`) is now a status-bar item that opens the revision changes on click, and uncommitted lines show `Not committed yet`. `svn blame` that reports `Skipping binary file` is retried with `--force`.
+* **Out-of-date commit recovery** — when a commit fails with an out-of-date error (`E155011` / `E160028` / `E170004`), a modal dialog offers **Update and Retry**, **Update Only** or **Cancel** instead of a raw error. Update and Retry updates the working copy and retries the commit once; a second failure falls back to the normal error path. Wired into single-file, change and batch commits.
+* **Configurable command timeouts** — every `svn` process now has a timeout selected by command category: `svn.timeout.local` (default 120000 ms), `svn.timeout.network` (default 300000 ms) and `svn.timeout.status` (default 120000 ms; remote change checks use `network`). `0` disables the limit, invalid values fall back to the default, an explicit call-site timeout still wins, and on timeout the `svn` process is terminated and the operation reports `SVN operation timed out. Check your network connection or working copy state.`
+* **Status bar current revision and live operation state** — the branch item shows `$(git-branch) branch@rNNN` with a tooltip naming the current revision and a localized `(Switching)` suffix while a switch runs; the revision is resolved before the status change fires so the previous branch's revision is no longer shown. The sync item's tooltip and state texts (`Switching branch…`, `Updating Revision...`, `Checking remote updates...`, `Running: {0}`, `Need cleanup`, `Incomplete (Need finish checkout)`, …) are localized, and a failed remote-change check is caught instead of surfacing as an unhandled rejection.
+* **23 new localized strings** — every user-visible string introduced by the features above exists in both the English and Chinese bundles.
+
+### Bug Fixes
+
+* **`svn cat` failures are errors** — a non-zero `svn cat` exit now throws `SvnError` instead of being treated as empty content.
+* **Blame/cat targets for moved files** — paths not found at the requested revision fall back to the local working copy, and the diff/`show` view for an uncommitted move resolves the local file.
+* **Windows native paths** — `pathNormalizer` now uses `nativepath.isAbsolute`/`relative`, fixing native absolute path detection and backslash-to-POSIX conversion on Windows.
+* **Blame progress** — the progress notification is shown for `Operation.Blame` as well.
+* **Switch/update state** — the branch switch indicator is reflected in the sync tooltip, and the status refresh after a switch no longer shows the old revision.
+
+### Documentation
+
+* **用户使用指南 / User Guide** — new illustrated Chinese guide (`docs/用户使用指南.md`, 161 screenshots in `docs/images/user-guide/`) covering every SVN-Next feature, with links from the README.
+* README settings block regenerated from `package.json` (58 settings, including the previously missing AI, inline-blame, incoming-changes tree view, ignore-exclude and timeout settings) and new "What's Different" sections for the 2.28.0 features.
+
+### Internal
+
+* New `src/helpers/explorerTargets.ts`, `src/helpers/missingDiff.ts`, `src/helpers/commitRecovery.ts`, `src/helpers/timeouts.ts`, `src/blameHover.ts` and `src/commands/blameOpenRevisionDiff.ts`; `statusParser` gained `IStatusParseOptions` with moved-path resolution (`movedFrom`/`movedTo`), and `Repository` gained `currentRevision` and `getStatusForPaths`.
+* New P0 test suites: `p0Explorer`, `p0Explorer.e2e`, `p0Blame`, `p0BlameUi`, `p0InlineBlame`, `p0CommitRecovery`, `p0CommitRecovery.e2e`, `p0Timeouts`, `p0Errors.e2e`, `p0StatusBar` — full suite 471 passing.
+
 ## 2.27.0 (2026-12-23)
 
 ### Features

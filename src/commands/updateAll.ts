@@ -27,7 +27,7 @@ export class UpdateAll extends Command {
     // external checkouts the per-repo command would have skipped.
     const ignoreExternals = configuration.get<boolean>(
       "update.ignoreExternals",
-      false
+      true
     );
 
     const results: Array<{ root: string; success: boolean; message: string }> =

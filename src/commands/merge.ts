@@ -57,7 +57,7 @@ export class Merge extends Command {
         // dismissed or failed update still led straight into the merge.
         const ignoreExternals = configuration.get<boolean>(
           "update.ignoreExternals",
-          false
+          true
         );
         try {
           await repository.updateRevision(ignoreExternals, true);
