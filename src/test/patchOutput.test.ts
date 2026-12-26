@@ -131,6 +131,13 @@ suite("svn patch hunk accounting", () => {
     assert.strictEqual(isPatchFullyApplied(parsed, 2), false);
   });
 
+  test("有跳过的目标时，其他文件全部已应用也不能判定补丁完整重放", () => {
+    const parsed = parsePatchOutput(
+      "G         f.txt\n>         hunk @@ -1,3 +1,3 @@ already applied\nSkipped missing target: 'absent.txt'"
+    );
+    assert.strictEqual(isPatchFullyApplied(parsed, 1), false);
+  });
+
   test("a patch with no already-applied lines is never fully applied", () => {
     const parsed = parsePatchOutput("G         f.txt");
     assert.strictEqual(isPatchFullyApplied(parsed, 1), false);

@@ -8,8 +8,8 @@
   --hairline: color-mix(in srgb, var(--fg) 8%, transparent);
   --accent: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
   --hover: var(--vscode-list-hoverBackground, var(--hairline));
-  --inset: 14px;
-  --small: max(11px, 0.92em);
+  --inset: 16px;
+  --small: max(12px, calc(var(--vscode-font-size, 13px) * 0.92));
   --mono: var(--vscode-editor-font-family, monospace);
 }
 
@@ -17,6 +17,8 @@
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; padding: 0; }
 body {
+  // 吸顶表头必须不透明，并跟随编辑器或侧栏各自的背景色。
+  --strip: color-mix(in srgb, var(--fg) 5%, var(--surface));
   font-family: var(--vscode-font-family, system-ui);
   font-size: var(--vscode-font-size, 13px);
   font-weight: var(--vscode-font-weight, 400);
@@ -65,14 +67,44 @@ button {
   }
 }
 :disabled { cursor: default; color: var(--vscode-disabledForeground, var(--quiet)); }
+// 禁用时不能保留可执行的主按钮或链接色，特别是等待确认替换草稿时。
+button.primary:disabled {
+  color: var(--vscode-disabledForeground, var(--quiet));
+  background: var(--hairline);
+}
+button.quiet:disabled { color: var(--vscode-disabledForeground, var(--quiet)); }
+@media (forced-colors: active) {
+  button:disabled { color: GrayText !important; border-color: GrayText; }
+}
 :focus-visible, input:focus, textarea:focus, select:focus {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 svg { display: block; flex: none; }
 .status, .dir { color: var(--quiet); font-size: var(--small); }
+.count:not(:empty) {
+  min-width: 1.65em;
+  padding: 0 0.5em;
+  border-radius: 1em;
+  background: var(--vscode-badge-background, var(--hairline));
+  color: var(--vscode-badge-foreground, var(--fg));
+  font-size: var(--small);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
 .name, .dir, .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dir { text-align: start; }
+.found {
+  padding: 0;
+  border-radius: 1px;
+  color: inherit;
+  background: var(--vscode-list-filterMatchBackground, var(--vscode-editor-findMatchHighlightBackground, var(--hairline)));
+  border-bottom: 1px solid var(--vscode-list-filterMatchBorder, currentColor);
+}
+@media (forced-colors: active) {
+  .found { color: MarkText; background: Mark; border-bottom-color: MarkText; }
+}
 @media (max-width: 600px) { :root { --inset: 9px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
 body.vscode-reduce-motion * { animation: none !important; }

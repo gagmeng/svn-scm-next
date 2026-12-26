@@ -134,8 +134,7 @@ suite("P0 commit out-of-date recovery", () => {
     assert.strictEqual(prompt.options.modal, true);
     assert.deepStrictEqual(prompt.items, [
       l10n.t("Update and Retry"),
-      l10n.t("Update Only"),
-      l10n.t("Cancel")
+      l10n.t("Update Only")
     ]);
     assert.match(prompt.message, /out of date/i);
   });
@@ -199,6 +198,33 @@ suite("P0 commit out-of-date recovery", () => {
     );
     assert.strictEqual(result, "cancelled");
     assert.deepStrictEqual(errors, ["Unable to connect"]);
+  });
+
+  test("a failed batch update is reported to the batch, not counted as a skip", async () => {
+    let detail: string | undefined;
+    window.showWarningMessage = (async (
+      _message: string,
+      options: { detail?: string }
+    ) => {
+      detail = options.detail;
+      return l10n.t("Update and Retry");
+    }) as typeof window.showWarningMessage;
+    const { repository } = fakeRepository({
+      async update() {
+        throw new Error("update failed");
+      }
+    });
+    await assert.rejects(
+      commitWithOutOfDateRecovery(
+        repository,
+        async () => {
+          throw outOfDateError();
+        },
+        true
+      ),
+      /update failed/
+    );
+    assert.equal(detail, repository.workspaceRoot);
   });
 
   test("a cancelled update shows the cancelled notice, not an error", async () => {

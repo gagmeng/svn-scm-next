@@ -5,7 +5,7 @@ import * as path from "path";
 import { commands, EventEmitter, l10n, Uri } from "vscode";
 import { Operation } from "../common/types";
 import OperationsImpl from "../operationsImpl";
-import { Repository } from "../repository";
+import { RemoteCheck, Repository } from "../repository";
 import { SourceControlManager } from "../source_control_manager";
 import { CheckoutStatusBar } from "../statusbar/checkoutStatusBar";
 import { StatusBarCommands } from "../statusbar/statusBarCommands";
@@ -28,17 +28,17 @@ import * as testUtil from "./testUtil";
 
 interface IStubRepository {
   repository: Repository;
-  statusChanged: EventEmitter<void>;
-  operationsChanged: EventEmitter<void>;
   operations: OperationsImpl;
   sourceControl: { id: string };
   fireStatus(): void;
   fireOperations(): void;
+  setRemote(check: RemoteCheck, count?: number, polling?: boolean): void;
 }
 
 function createStubRepository(): IStubRepository {
   const statusChanged = new EventEmitter<void>();
   const operationsChanged = new EventEmitter<void>();
+  const remoteChanged = new EventEmitter<void>();
   const operations = new OperationsImpl();
   const sourceControl = { id: "svn" };
 
@@ -46,22 +46,33 @@ function createStubRepository(): IStubRepository {
     currentBranch: "",
     currentRevision: "",
     remoteChangedFiles: 0,
+    remoteCheck: { kind: "unchecked" } as RemoteCheck,
+    remotePollingEnabled: true,
     isIncomplete: false,
     needCleanUp: false,
     operations,
     sourceControl,
     onDidChangeStatus: statusChanged.event,
-    onDidChangeOperations: operationsChanged.event
-  } as unknown as Repository;
+    onDidChangeOperations: operationsChanged.event,
+    onDidChangeRemoteCheck: remoteChanged.event
+  };
 
   return {
-    repository,
-    statusChanged,
-    operationsChanged,
+    repository: repository as unknown as Repository,
     operations,
     sourceControl,
     fireStatus: () => statusChanged.fire(),
-    fireOperations: () => operationsChanged.fire()
+    fireOperations: () => operationsChanged.fire(),
+    setRemote(
+      check,
+      count = repository.remoteChangedFiles,
+      polling = repository.remotePollingEnabled
+    ) {
+      repository.remoteCheck = check;
+      repository.remoteChangedFiles = count;
+      repository.remotePollingEnabled = polling;
+      remoteChanged.fire();
+    }
   };
 }
 
@@ -138,27 +149,46 @@ suite("P0 status bar commands (stub repository)", () => {
     }
   });
 
-  test("sync item defaults to update and reflects remote changes", () => {
+  test("remote states distinguish disabled, unchecked, clean and stale path counts", () => {
     const stub = createStubRepository();
     const bar = new SyncStatusBar(stub.repository);
-    try {
-      let command = bar.command!;
+    function expectUpdate(summary: string, title = "$(sync)") {
+      const command = bar.command;
       assert.strictEqual(command.command, "svn.update");
-      assert.strictEqual(command.title, "$(sync)");
-      assert.strictEqual(command.tooltip, l10n.t("Update Revision"));
+      assert.strictEqual(command.title, title);
+      assert.strictEqual(
+        command.tooltip,
+        l10n.t("{0} · Click to update this working copy", summary)
+      );
       assert.deepStrictEqual(command.arguments, [stub.repository]);
-
-      // Remote changes add a count and a download icon, still updating.
-      stub.repository.remoteChangedFiles = 3;
-      stub.fireStatus();
-      command = bar.command!;
-      assert.strictEqual(command.command, "svn.update");
-      assert.strictEqual(command.title, "$(cloud-download) 3↓");
-      assert.strictEqual(command.tooltip, l10n.t("Update Revision"));
-
-      stub.repository.remoteChangedFiles = 0;
-      stub.fireStatus();
-      assert.strictEqual(bar.command!.title, "$(sync)");
+    }
+    try {
+      expectUpdate(l10n.t("Remote changes not checked yet"));
+      stub.setRemote({ kind: "unchecked" }, 0, false);
+      expectUpdate(l10n.t("Automatic remote checks disabled"));
+      stub.setRemote({ kind: "checking" });
+      assert.strictEqual(bar.command.title, "$(sync~spin)");
+      assert.strictEqual(bar.command.command, "");
+      stub.setRemote({ kind: "failed", message: "offline", hasResult: false });
+      expectUpdate(l10n.t("Remote check failed"), "$(warning)");
+      stub.setRemote({ kind: "checked" }, 1);
+      expectUpdate(
+        l10n.t(
+          "Automatic checks disabled · Last result: {0}",
+          l10n.t("1 remote change path")
+        ),
+        "$(cloud-download) 1↓"
+      );
+      stub.setRemote({ kind: "checked" }, 3, true);
+      const paths = l10n.t("{0} remote change paths", 3);
+      expectUpdate(paths, "$(cloud-download) 3↓");
+      stub.setRemote({ kind: "failed", message: "offline", hasResult: true });
+      expectUpdate(
+        l10n.t("Remote check failed · Last result: {0}", paths),
+        "$(warning) 3↓"
+      );
+      stub.setRemote({ kind: "checked" }, 0);
+      expectUpdate(l10n.t("No remote changes"));
     } finally {
       bar.dispose();
     }
@@ -168,16 +198,17 @@ suite("P0 status bar commands (stub repository)", () => {
     const stub = createStubRepository();
     const bar = new SyncStatusBar(stub.repository);
     try {
-      // An ordinary running operation shows its name.
+      // Concurrent read-only requests never mask a localized operation name.
+      stub.operations.start(Operation.Log);
+      stub.fireOperations();
+      assert.strictEqual(bar.command.command, "svn.update");
       stub.operations.start(Operation.Commit);
       stub.fireOperations();
-      let command = bar.command!;
-      assert.strictEqual(command.title, `$(sync~spin) ${Operation.Commit}`);
-      assert.strictEqual(
-        command.tooltip,
-        l10n.t("Running: {0}", Operation.Commit)
-      );
+      let command = bar.command;
+      assert.strictEqual(command.title, `$(sync~spin) ${l10n.t("Running")}`);
+      assert.strictEqual(command.tooltip, l10n.t("Committing changes…"));
       assert.strictEqual(command.command, "");
+      stub.operations.end(Operation.Log);
 
       // An update spins with the update tooltip.
       stub.operations.start(Operation.Update);
@@ -208,7 +239,7 @@ suite("P0 status bar commands (stub repository)", () => {
       assert.strictEqual(bar.command!.title, "$(sync)");
 
       // Cleanup needed outranks incomplete and update.
-      stub.repository.remoteChangedFiles = 2;
+      stub.setRemote({ kind: "checked" }, 2);
       stub.repository.isIncomplete = true;
       stub.repository.needCleanUp = true;
       stub.fireStatus();
@@ -272,10 +303,15 @@ suite("P0 status bar commands (stub repository)", () => {
       stub.fireOperations();
       stub.operations.end(Operation.Update);
       stub.fireOperations();
-      // Each event fires both items: the sync state setter and the checkout
-      // listener each notify their own `onDidChange`.
+      // Both items listen for operations and local status. Only sync needs
+      // remote-check events, including failures with no local status event.
       assert.strictEqual(fires, 6);
+      stub.setRemote({ kind: "failed", message: "offline", hasResult: false });
+      assert.strictEqual(fires, 7);
+      assert.strictEqual(bar.commands[0].title, "$(warning)");
       disposable.dispose();
+      stub.setRemote({ kind: "checked" });
+      assert.strictEqual(fires, 7);
     } finally {
       bar.dispose();
     }

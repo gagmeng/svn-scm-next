@@ -34,6 +34,7 @@ import {
   ISvnBlameInfo,
   ISvnLogEntry
 } from "./common/types";
+import { isCancellationError } from "./cancellation";
 import { debounce, globalSequentialize, memoize, throttle } from "./decorators";
 import { exists } from "./fs";
 import { configuration } from "./helpers/configuration";
@@ -46,6 +47,7 @@ import {
   withoutExternalChildren
 } from "./statusClassification";
 import { StatusBarCommands } from "./statusbar/statusBarCommands";
+import { operationTitle } from "./statusbar/syncStatusBar";
 import { SvnDecorations } from "./decorationProvider";
 import { SvnHistoryProvider } from "./historyProvider";
 import { svnErrorCodes } from "./svn";
@@ -60,36 +62,37 @@ import {
   getSvnDir,
   isDescendant,
   isReadOnly,
+  normalizePath,
   timeout,
   toDisposable
 } from "./util";
 import { match } from "./util/globMatch";
 import { RepositoryFilesWatcher } from "./watchers/repositoryFilesWatcher";
 
-/**
- * What the progress notification says while an operation runs. Without a title
- * the notification reads "Running 'SVN'" for everything; naming the command
- * tells the user what a cancel would stop.
- */
-function operationTitle(operation: Operation): string {
-  switch (operation) {
-    case Operation.Update:
-      return l10n.t("Updating from the repository…");
-    case Operation.Commit:
-      return l10n.t("Committing changes…");
-    case Operation.Merge:
-      return l10n.t("Merging…");
-    case Operation.ApplyPatch:
-      return l10n.t("Applying patch…");
-    case Operation.SwitchBranch:
-      return l10n.t("Switching branch…");
-    case Operation.Revert:
-      return l10n.t("Reverting…");
-    case Operation.CleanUp:
-      return l10n.t("Cleaning up the working copy…");
-    default:
-      return l10n.t("Running SVN…");
+/** Polling can be disabled independently of a manual check and its result. */
+export type RemoteCheck =
+  | { kind: "unchecked" | "checking" | "checked" }
+  | { kind: "failed"; message: string; hasResult: boolean };
+
+/** Count each working-copy path once, not XML entries or server-side locks. */
+function remotePaths(root: string, statuses: IFileStatus[]): IFileStatus[] {
+  const paths = new Map<string, IFileStatus>();
+  for (const status of statuses) {
+    const remote = status.reposStatus;
+    if (!remote) continue;
+    if (
+      (remote.item === Status.NONE || remote.item === Status.NORMAL) &&
+      remote.props !== Status.MODIFIED
+    ) {
+      continue;
+    }
+
+    const absolute = path.resolve(root, status.path.replace(/\\/g, "/"));
+    if (!isDescendant(root, absolute)) continue;
+    const relative = path.relative(root, absolute) || ".";
+    paths.set(normalizePath(relative), { ...status, path: relative });
   }
+  return [...paths.values()];
 }
 
 function shouldShowProgress(operation: Operation): boolean {
@@ -126,8 +129,30 @@ export class Repository implements IRemoteRepository {
   public currentBranch = "";
   /** Working-copy revision as last reported by `svn info` (for status bar). */
   public currentRevision = "";
-  public remoteChangedFiles: number = 0;
   public remoteChangeStatuses: IFileStatus[] = [];
+  private snapshotUrl?: string;
+  public get remoteSnapshotUrl(): string | undefined {
+    return this.snapshotUrl;
+  }
+
+  private clearRemoteSnapshot() {
+    const hadChanges = this.remoteChangedFiles > 0;
+    this.snapshotUrl = undefined;
+    this.remoteChangeStatuses = [];
+    this._remoteCheck = { kind: "unchecked" };
+    if (hadChanges) this._onDidChangeRemoteChangedFiles.fire();
+    this._onDidChangeRemoteCheck.fire();
+  }
+  public get remoteChangedFiles(): number {
+    return this.remoteChangeStatuses.length;
+  }
+  private _remoteCheck: RemoteCheck = { kind: "unchecked" };
+  public get remoteCheck(): RemoteCheck {
+    return this._remoteCheck;
+  }
+  public get remotePollingEnabled(): boolean {
+    return configuration.get<number>("remoteChanges.checkFrequency", 300) > 0;
+  }
   public isIncomplete: boolean = false;
   public needCleanUp: boolean = false;
   private remoteChangedUpdateInterval?: ReturnType<typeof setInterval>;
@@ -154,6 +179,9 @@ export class Repository implements IRemoteRepository {
   private _onDidChangeStatus = new EventEmitter<void>();
   public readonly onDidChangeStatus: Event<void> =
     this._onDidChangeStatus.event;
+
+  private _onDidChangeRemoteCheck = new EventEmitter<void>();
+  public readonly onDidChangeRemoteCheck = this._onDidChangeRemoteCheck.event;
 
   private _onDidChangeRemoteChangedFiles = new EventEmitter<void>();
   public readonly onDidChangeRemoteChangedFile: Event<void> =
@@ -297,7 +325,7 @@ export class Repository implements IRemoteRepository {
 
     this.sourceControl.count = 0;
     this.sourceControl.inputBox.placeholder = l10n.t(
-      "Commit message ({0} to commit)",
+      "Commit message ({0} to commit staged changes)",
       process.platform === "darwin" ? "⌘ Enter" : "Ctrl+Enter"
     );
     this.sourceControl.acceptInputCommand = {
@@ -320,7 +348,8 @@ export class Repository implements IRemoteRepository {
     }
 
     this.statusBar = new StatusBarCommands(this);
-    this.disposables.push(this.statusBar);
+    this.disposables.push(this.statusBar, this._onDidChangeRemoteCheck);
+    this.sourceControl.statusBarCommands = this.statusBar.commands;
     this.statusBar.onDidChange(
       () => (this.sourceControl.statusBarCommands = this.statusBar.commands),
       null,
@@ -393,7 +422,7 @@ export class Repository implements IRemoteRepository {
           }
 
           this.createRemoteChangedInterval();
-
+          this._onDidChangeRemoteCheck.fire();
           this.updateRemoteChangedFiles();
         }
       })
@@ -423,15 +452,18 @@ export class Repository implements IRemoteRepository {
 
   @debounce(1000)
   private async onDidAnyFileChanged(e: Uri) {
+    // 关闭工作副本时，文件监视器的防抖回调可能已经排队。
+    if (this.isDisposed()) return;
     try {
       await this.repository.updateInfo();
     } catch (error) {
+      if (this.isDisposed()) return;
       // This method runs from a debounced timer: an escaped rejection (for
       // example `svn info` hitting svn.timeout.local) would surface as an
       // unhandled promise rejection in the extension host.
       console.warn("SVN: unable to refresh repository info", error);
     }
-    this._onDidChangeRepository.fire(e);
+    if (!this.isDisposed()) this._onDidChangeRepository.fire(e);
   }
 
   private createRemoteChangedInterval() {
@@ -440,7 +472,7 @@ export class Repository implements IRemoteRepository {
       300
     );
 
-    if (!updateFreq) {
+    if (updateFreq <= 0) {
       return;
     }
 
@@ -454,7 +486,7 @@ export class Repository implements IRemoteRepository {
    */
   @debounce(1000)
   private async actionForDeletedFiles() {
-    if (!this.deletedUris.length) {
+    if (this.isDisposed() || !this.deletedUris.length) {
       return;
     }
 
@@ -518,22 +550,23 @@ export class Repository implements IRemoteRepository {
 
   @debounce(1000)
   public async updateRemoteChangedFiles() {
-    const updateFreq = configuration.get<number>(
-      "remoteChanges.checkFrequency",
-      300
-    );
+    if (this.isDisposed()) return;
 
-    if (updateFreq) {
-      // `run` rejects when the repository is not idle or the scan fails; this
-      // is a background poll, so surface nothing but never leave the rejection
-      // unhandled (it becomes an "unhandled rejection" in the extension host).
-      this.run(Operation.StatusRemote).catch(error =>
-        console.warn("SVN: remote change check failed", error)
-      );
+    if (this.remotePollingEnabled) {
+      // The view reports the failure in place, without polling notifications.
+      // readModelState already updates the history provider after a scan.
+      try {
+        await this.refreshRemoteChangesNow();
+      } catch (error) {
+        if (!this.isDisposed() && !isCancellationError(error)) {
+          console.warn(
+            "SVN: remote change check failed",
+            this.workspaceRoot,
+            error
+          );
+        }
+      }
     }
-
-    // Update history provider refs (remote revision info)
-    this.historyProvider?.updateRefs().catch(() => {});
   }
 
   /**
@@ -633,20 +666,66 @@ export class Repository implements IRemoteRepository {
     });
   }
 
+  public updateModelState(checkRemoteChanges = false): Promise<void> {
+    // Coalesce like requests only. A local refresh must neither replace a
+    // queued remote scan nor fail a successful update if that scan goes offline.
+    // readModelState still serializes access to the shared SCM model.
+    return checkRemoteChanges
+      ? this.updateRemoteModelState()
+      : this.updateLocalModelState();
+  }
+
   @throttle
+  private updateLocalModelState(): Promise<void> {
+    return this.readModelState(false);
+  }
+
+  @throttle
+  private async updateRemoteModelState(): Promise<void> {
+    const previous = this._remoteCheck;
+    const checking = { kind: "checking" } as const;
+    this._remoteCheck = checking;
+    this._onDidChangeRemoteCheck.fire();
+    try {
+      await this.readModelState(true, checking);
+      if (this._remoteCheck !== checking) return;
+      this._remoteCheck = this.isDisposed() ? previous : { kind: "checked" };
+    } catch (error) {
+      if (this._remoteCheck !== checking) throw error;
+      this._remoteCheck =
+        this.isDisposed() || isCancellationError(error)
+          ? previous
+          : {
+              kind: "failed",
+              hasResult:
+                previous.kind === "checked" ||
+                (previous.kind === "failed" && previous.hasResult),
+              message: error instanceof Error ? error.message : String(error)
+            };
+      throw error;
+    } finally {
+      if (!this.isDisposed()) this._onDidChangeRemoteCheck.fire();
+    }
+  }
+
+  private isDisposed(): boolean {
+    return this.state === RepositoryState.Disposed;
+  }
+
   @globalSequentialize("updateModelState")
-  public async updateModelState(checkRemoteChanges: boolean = false) {
+  private async readModelState(
+    checkRemoteChanges: boolean,
+    checking?: RemoteCheck
+  ) {
+    // 扫描可能还在队列中或等待 SVN 返回时，用户已经关闭了工作副本。
+    if (this.isDisposed()) return;
     const changes: any[] = [];
     const unversioned: any[] = [];
     const conflicts: any[] = [];
     const changelists: Map<string, Resource[]> = new Map();
-    const remoteChanges: any[] = [];
 
-    this.statusExternal = [];
-    this.statusIgnored = [];
-    this.isIncomplete = false;
-    this.needCleanUp = false;
-
+    // Keep the existing routing and cleanup flags until status has succeeded.
+    // Clearing them before a failing network check could redirect an external.
     const combineExternal = configuration.get<boolean>(
       "sourceControl.combineExternalIfSameServer",
       false
@@ -660,6 +739,7 @@ export class Repository implements IRemoteRepository {
           checkRemoteChanges
         });
       })) || [];
+    if (this.isDisposed()) return;
 
     const ignoreFilesExclude = configuration.get<boolean>(
       "sourceControl.ignoreFilesExclude",
@@ -707,6 +787,7 @@ export class Repository implements IRemoteRepository {
 
     if (combineExternal && this.statusExternal.length) {
       const repositoryUuid = await this.repository.getRepositoryUuid();
+      if (this.isDisposed()) return;
       this.statusExternal = this.statusExternal.filter(
         status => repositoryUuid !== status.repositoryUuid
       );
@@ -741,7 +822,6 @@ export class Repository implements IRemoteRepository {
     this.isIncomplete = classified.isIncomplete;
     this.needCleanUp = classified.needCleanUp;
     this.statusIgnored = classified.ignored;
-    remoteChanges.push(...classified.remoteChanges);
 
     changes.push(...classified.changes);
     conflicts.push(...classified.conflicts);
@@ -863,23 +943,31 @@ export class Repository implements IRemoteRepository {
       0
     );
 
-    // Update remote changes count (for status bar) and history provider refs
-    if (checkRemoteChanges) {
-      this.remoteChangeStatuses = remoteChanges;
-      if (remoteChanges.length !== this.remoteChangedFiles) {
-        this.remoteChangedFiles = remoteChanges.length;
-        this._onDidChangeRemoteChangedFiles.fire();
-      }
-    }
-
     // Resolve branch and revision before notifying listeners: the status bar
     // renders `branch@rNNN` from these values and used to show the previous
     // branch until the next status change.
-    this.currentBranch = await this.getCurrentBranch();
+    const branch = await this.getCurrentBranch();
+    if (this.isDisposed()) return;
+    this.currentBranch = branch;
     try {
       this.currentRevision = this.svnInfo?.revision ?? "";
     } catch {
       this.currentRevision = "";
+    }
+
+    // 同一分支上的本地刷新或网络失败保留快照；切换分支后不能再使用旧路径。
+    if (checkRemoteChanges && this._remoteCheck === checking) {
+      this.snapshotUrl = this.svnInfo.url;
+      const previousCount = this.remoteChangedFiles;
+      this.remoteChangeStatuses = remotePaths(
+        this.workspaceRoot,
+        classified.remoteChanges
+      );
+      if (previousCount !== this.remoteChangedFiles) {
+        this._onDidChangeRemoteChangedFiles.fire();
+      }
+    } else if (this.snapshotUrl && this.snapshotUrl !== this.svnInfo.url) {
+      this.clearRemoteSnapshot();
     }
 
     this._onDidChangeStatus.fire();
@@ -1048,6 +1136,7 @@ export class Repository implements IRemoteRepository {
   ) {
     return this.run(Operation.NewBranch, async () => {
       await this.repository.newBranch(name, commitMessage);
+      this.clearRemoteSnapshot();
       this.updateRemoteChangedFiles();
     });
   }
@@ -1055,6 +1144,7 @@ export class Repository implements IRemoteRepository {
   public async switchBranch(name: string, force: boolean = false) {
     await this.run(Operation.SwitchBranch, async () => {
       await this.repository.switchBranch(name, force);
+      this.clearRemoteSnapshot();
       this.updateRemoteChangedFiles();
     });
   }
@@ -1077,7 +1167,8 @@ export class Repository implements IRemoteRepository {
   public async updateRevision(
     ignoreExternals: boolean = false,
     cancellable: boolean = false,
-    paths?: string[]
+    paths?: string[],
+    depth?: "empty"
   ): Promise<string> {
     return this.run<string>(
       Operation.Update,
@@ -1085,7 +1176,8 @@ export class Repository implements IRemoteRepository {
         const response = await this.repository.update(
           ignoreExternals,
           signal,
-          paths
+          paths,
+          depth
         );
         if (!signal?.aborted) {
           this.updateRemoteChangedFiles();
@@ -1115,14 +1207,6 @@ export class Repository implements IRemoteRepository {
   ): Promise<string> {
     return this.run<string>(Operation.Update, async () => {
       const response = await this.repository.updateToRevision(path, revision);
-      this.updateRemoteChangedFiles();
-      return response;
-    });
-  }
-
-  public async pullIncomingChange(path: string) {
-    return this.run<string>(Operation.Update, async () => {
-      const response = await this.repository.pullIncomingChange(path);
       this.updateRemoteChangedFiles();
       return response;
     });
@@ -1652,7 +1736,7 @@ export class Repository implements IRemoteRepository {
         }
 
         const rootExists = await exists(this.workspaceRoot);
-        if (!rootExists) {
+        if (!rootExists && !this.isDisposed()) {
           await commands.executeCommand("svn.close", this);
         }
 

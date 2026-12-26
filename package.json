@@ -2,7 +2,7 @@
   "name": "svn-scm-next",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "2.28.0",
+  "version": "2.29.0",
   "publisher": "gagmeng",
   "engines": {
     "vscode": "^1.120.0"
@@ -1040,12 +1040,12 @@
         {
           "command": "svn.repolog.openRepoLog",
           "when": "view == repologTable && svnOpenRepositoryCount != 0",
-          "group": "navigation@3"
+          "group": "1_sources"
         },
         {
           "command": "svn.repolog.viewInEditor",
           "when": "view == repologTable",
-          "group": "navigation@4"
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -1069,77 +1069,88 @@
       "scm/title": [
         {
           "command": "svn.commitWithMessage",
-          "group": "navigation",
+          "group": "navigation@1",
           "when": "config.svn.enabled && scmProvider == svn"
         },
         {
           "command": "svn.generateCommitMessage",
-          "group": "navigation",
+          "group": "1_message@1",
           "when": "config.svn.enabled && config.svn.ai.enabled && scmProvider == svn"
         },
         {
           "command": "svn.refresh",
-          "group": "navigation",
+          "group": "navigation@2",
           "when": "config.svn.enabled && scmProvider == svn"
         },
         {
           "command": "svn.pickCommitMessage",
-          "group": "navigation",
+          "group": "navigation@3",
           "when": "config.svn.enabled && scmProvider == svn"
         },
         {
           "command": "svn.switchBranch",
-          "when": "config.svn.enabled && scmProvider == svn"
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "2_sync@2"
         },
         {
           "command": "svn.merge",
-          "when": "config.svn.enabled && scmProvider == svn"
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "2_sync@3"
         },
         {
           "command": "svn.update",
-          "when": "config.svn.enabled && scmProvider == svn"
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "2_sync@1"
         },
         {
           "command": "svn.patchAll",
-          "when": "config.svn.enabled && scmProvider == svn"
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "4_patch@2"
         },
         {
           "command": "svn.resolveAll",
-          "when": "config.svn.enabled && scmProvider == svn"
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "2_sync@4"
         },
         {
           "command": "svn.log",
-          "when": "config.svn.enabled && scmProvider == svn"
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "3_history@1"
         },
         {
           "command": "svn.cleanup",
-          "when": "config.svn.enabled && scmProvider == svn"
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "6_maintenance@1"
         },
         {
           "command": "svn.removeUnversioned",
-          "when": "config.svn.enabled && scmProvider == svn && isSvn19orGreater"
+          "when": "config.svn.enabled && scmProvider == svn && isSvn19orGreater",
+          "group": "9_remove@1"
         },
         {
           "command": "svn.patchChangeList",
-          "when": "config.svn.enabled && scmProvider == svn"
+          "when": "config.svn.enabled && scmProvider == svn",
+          "group": "4_patch@3"
         },
         {
           "command": "svn.unshelve",
-          "when": "config.svn.enabled && scmProvider == svn && isSvn110orGreater"
+          "when": "config.svn.enabled && scmProvider == svn && isSvn110orGreater",
+          "group": "5_shelve@2"
         },
         {
           "command": "svn.shelveList",
-          "when": "config.svn.enabled && scmProvider == svn && isSvn110orGreater"
+          "when": "config.svn.enabled && scmProvider == svn && isSvn110orGreater",
+          "group": "5_shelve@1"
         },
         {
           "command": "svn.applyPatch",
           "when": "config.svn.enabled && scmProvider == svn",
-          "group": "navigation"
+          "group": "4_patch@4"
         },
         {
           "command": "svn.searchLogAdvanced",
           "when": "config.svn.enabled && scmProvider == svn",
-          "group": "navigation"
+          "group": "3_history@2"
         }
       ],
       "scm/sourceControl": [
@@ -1169,11 +1180,6 @@
           "command": "svn.revertAll",
           "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup == changes",
           "group": "navigation"
-        },
-        {
-          "command": "svn.revertAll",
-          "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup == changes",
-          "group": "inline"
         },
         {
           "command": "svn.stageAll",
@@ -1255,11 +1261,6 @@
         {
           "command": "svn.changelist",
           "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup != unversioned && scmResourceGroup != external && scmResourceGroup != conflicts",
-          "group": "inline"
-        },
-        {
-          "command": "svn.changelist",
-          "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup != unversioned && scmResourceGroup != external && scmResourceGroup != conflicts",
           "group": "1_modification"
         },
         {
@@ -1271,11 +1272,6 @@
           "command": "svn.revert",
           "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup != unversioned && scmResourceGroup != external && scmResourceGroup != conflicts",
           "group": "2_modification"
-        },
-        {
-          "command": "svn.revert",
-          "when": "config.svn.enabled && scmProvider == svn && scmResourceGroup != unversioned && scmResourceGroup != external && scmResourceGroup != conflicts",
-          "group": "inline"
         },
         {
           "command": "svn.remove",
@@ -1343,64 +1339,14 @@
           "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
         },
         {
-          "command": "svn.createPatchExplorer",
+          "command": "svn.showLogForPath",
           "group": "7_modification@3",
           "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
         },
         {
-          "command": "svn.addToIgnoreExplorer",
-          "group": "9_svn",
+          "submenu": "svn.explorerMore",
+          "group": "7_modification@4",
           "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "command": "svn.renameExplorer",
-          "group": "7_modification",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && explorerViewletVisible && filesExplorerFocus && !explorerResourceIsRoot && !inputFocus"
-        },
-        {
-          "command": "svn.changelist",
-          "group": "9_svn",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "command": "svn.revertExplorer",
-          "group": "7_modification",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "command": "svn.blame",
-          "group": "9_svn",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "command": "svn.showLogForPath",
-          "group": "9_svn",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "command": "svn.unlock",
-          "group": "9_svn@1",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "command": "svn.manageLocks",
-          "group": "9_svn@2",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "command": "svn.editIgnores",
-          "group": "9_svn@3",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "command": "svn.editExternals",
-          "group": "9_svn@4",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
-        },
-        {
-          "command": "svn.editFileProperties",
-          "group": "9_svn@5",
-          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && !explorerResourceIsFolder"
         }
       ],
       "editor/context": [
@@ -1445,6 +1391,63 @@
           "command": "svn.timeline.copyMessage",
           "when": "timelineItem =~ /svn:file:commit/",
           "group": "9_copy@2"
+        }
+      ],
+      "svn.explorerMore": [
+        {
+          "command": "svn.blame",
+          "group": "1_inspect@1",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && !explorerResourceIsFolder"
+        },
+        {
+          "command": "svn.createPatchExplorer",
+          "group": "1_inspect@2",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.renameExplorer",
+          "group": "2_organize@1",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && explorerViewletVisible && filesExplorerFocus && !explorerResourceIsRoot && !inputFocus"
+        },
+        {
+          "command": "svn.changelist",
+          "group": "2_organize@2",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.addToIgnoreExplorer",
+          "group": "2_organize@3",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.editIgnores",
+          "group": "3_properties@1",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && explorerResourceIsFolder"
+        },
+        {
+          "command": "svn.editExternals",
+          "group": "3_properties@2",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && explorerResourceIsFolder"
+        },
+        {
+          "command": "svn.editFileProperties",
+          "group": "3_properties@3",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && !explorerResourceIsFolder"
+        },
+        {
+          "command": "svn.manageLocks",
+          "group": "4_locks@1",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
+        },
+        {
+          "command": "svn.unlock",
+          "group": "4_locks@2",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0 && !explorerResourceIsFolder"
+        },
+        {
+          "command": "svn.revertExplorer",
+          "group": "9_revert@1",
+          "when": "config.svn.enabled && svnOpenRepositoryCount != 0"
         }
       ]
     },
@@ -1850,6 +1853,12 @@
           "separator": "/",
           "workspaceSuffix": "Subversion"
         }
+      }
+    ],
+    "submenus": [
+      {
+        "id": "svn.explorerMore",
+        "label": "%submenu.svn.more%"
       }
     ]
   }

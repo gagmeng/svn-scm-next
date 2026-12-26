@@ -1,6 +1,7 @@
+import { l10n } from "vscode";
+import { confirmAction } from "../input/confirm";
 import { Repository } from "../repository";
 import { Command } from "./command";
-import { window, l10n } from "vscode";
 
 export class RemoveUnversioned extends Command {
   constructor() {
@@ -8,17 +9,13 @@ export class RemoveUnversioned extends Command {
   }
 
   public async execute(repository: Repository) {
-    const answer = await window.showWarningMessage(
+    const confirmed = await confirmAction(
       l10n.t(
-        "Are you sure? This will remove all unversioned files except for ignored."
+        "Delete all unversioned files and folders in the working copy at {0}, except ignored items? This cannot be undone.",
+        repository.workspaceRoot
       ),
-      { modal: true },
-      "Yes",
-      "No"
+      l10n.t("Delete all unversioned items")
     );
-    if (answer !== "Yes") {
-      return;
-    }
-    await repository.removeUnversioned();
+    if (confirmed) await repository.removeUnversioned();
   }
 }

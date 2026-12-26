@@ -8,19 +8,24 @@ form {
   padding: clamp(12px, 3vh, 32px) var(--inset) 0;
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  overflow: auto; // At very small heights/large zoom the whole form stays reachable.
 }
+.editor, .targets, .actions { flex: none; }
 .editor { display: flex; flex-direction: column; gap: 6px; }
-.editor-header, .actions, .section-title, summary, li { display: flex; align-items: center; gap: 8px; }
-.editor-header { justify-content: space-between; flex-wrap: wrap; }
-label, .section-title { font-weight: 600; }
-#pickCommitMessage { color: var(--vscode-textLink-foreground); font-size: var(--small); }
+.editor-header, .actions, .targets, summary, .choices { display: flex; align-items: center; gap: 8px; }
+.editor-header, .targets, .actions, .choices { flex-wrap: wrap; }
+label, h2 { font-weight: 600; }
+label { margin-right: auto; }
+button.quiet {
+  font-size: var(--small);
+  &:enabled { color: var(--vscode-textLink-foreground, var(--fg)); }
+}
 textarea {
   display: block;
   width: 100%;
   resize: vertical;
   min-height: 5.5em;
-  height: clamp(7em, 24vh, 18em);
+  height: clamp(7em, 22vh, 18em);
   max-height: 50vh;
   padding: 10px 12px;
   font-family: var(--mono);
@@ -28,64 +33,154 @@ textarea {
   line-height: 1.55;
   border-color: var(--vscode-input-border, var(--rule));
 }
-.targets { display: flex; flex-direction: column; min-height: 72px; flex: 1; }
-.section-title { margin: 0; padding-bottom: 7px; font-size: inherit; border-bottom: 1px solid var(--rule); }
-.section-title .status, summary .status { font-weight: 400; font-variant-numeric: tabular-nums; }
-.list { overflow: auto; overscroll-behavior: contain; }
+#historyChoice { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+#candidateLabel { display: flex; align-items: center; font-weight: 600; }
+#candidate {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--strip);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--vscode-editor-font-size, var(--vscode-font-size, 13px))/1.55 var(--mono);
+  max-height: min(10em, 18vh);
+  overflow: auto;
+  user-select: text;
+}
+.choices { grid-column: 1 / -1; padding-top: 2px; justify-content: flex-end; }
+#question { margin-inline-end: auto; }
+.choices button:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+.editor:has(#historyChoice:not([hidden])) {
+  .editor-header button { display: none; }
+  .editor-header { min-height: 27px; }
+}
+// 按面板实际可用宽度和界面字号决定是否并排，编辑框始终是原节点。
+form { container-type: inline-size; }
+@container (min-width: 48em) {
+  .editor:has(#historyChoice:not([hidden])) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 12px;
+    #historyChoice { grid-area: 1 / 2 / 3 / 3; grid-template-rows: subgrid; }
+    #candidate { height: 0; min-height: 100%; max-height: none; }
+  }
+}
+.targets {
+  margin-top: 16px;
+  padding-bottom: 7px;
+  row-gap: 3px;
+  border-bottom: 1px solid var(--rule);
+  h2 { margin: 0; font-size: inherit; }
+  p { flex-basis: 100%; margin: 0; color: var(--quiet); }
+}
+#pathFinder {
+  max-width: 100%;
+  margin-inline-start: auto;
+  button { flex: none; min-width: 25px; min-height: 25px; gap: 4px; padding: 2px 5px; }
+  .group { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+}
+#locatePaths[aria-expanded='true'] { display: none; }
+#locator {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  input {
+    flex: 1 1 9em;
+    width: 11em;
+    min-width: min(7em, 100%);
+    padding: 2px 6px;
+    font-size: var(--small);
+  }
+}
+#locCount { padding: 0 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 750px) {
+  #pathFinder:has(#locator:not([hidden])) { flex: 1 0 100%; margin-top: 3px; }
+}
+@media (max-width: 360px) {
+  #pathFinder { margin-inline-start: 0; }
+}
+// No flex-grow: the actions follow a short list, and only the list shrinks
+// and scrolls when there are more paths than fit in the remaining height.
+.list { flex: 0 1 auto; min-height: 5.5em; overflow: auto; scroll-padding-top: 2.6em; }
 details + details { border-top: 1px solid var(--rule); }
 summary {
   position: sticky;
   top: 0;
+  z-index: 1;
   min-height: 32px;
   padding: 4px 7px;
-  background: var(--surface);
+  background: var(--strip);
   cursor: pointer;
   list-style: none;
   font-weight: 600;
   &::before { content: ''; flex: none; width: 6px; height: 6px; margin-right: 2px; transform: rotate(-45deg); border: solid var(--quiet); border-width: 0 1px 1px 0; }
-  .status { margin-left: auto; }
+  bdi { overflow-wrap: anywhere; }
+  .count { margin-left: auto; flex: none; font-weight: 400; }
 }
+// 长根路径换行后可能占满清单，定位期间让标题随内容滚动。
+.list.no-sticky-heading summary { position: static; }
 details[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
-ul { list-style: none; margin: 0 0 6px; padding: 0; }
-li { padding: 3px 8px 3px 23px; min-height: 25px; }
-li:hover, summary:hover { background: color-mix(in srgb, var(--fg) 7%, var(--surface)); }
-.name { max-width: 72%; }
-.dir { min-width: 0; font-weight: 400; }
-li svg { color: var(--quiet); }
-// 预览按钮只在悬停、聚焦时出现，避免每一行都挂一个图标；触摸设备
-// （没有悬停）则一直显示。
-li .preview {
-  flex: none;
-  margin-left: auto;
-  padding: 2px;
-  min-width: 22px;
-  color: var(--quiet);
-  background: transparent;
-  border: none;
-  opacity: 0;
-  &:hover { color: var(--fg); }
-  &:focus-visible { opacity: 1; outline: 1px solid var(--accent); }
+ul { list-style: none; margin: 0 0 4px; padding: 0; }
+li {
+  display: grid;
+  grid-template-columns: 1.4em minmax(0, 1fr) max-content;
+  column-gap: 8px;
+  align-items: baseline;
+  min-height: 32px;
+  padding: 2px 6px 2px 23px;
+  // 移动的另一端可能没有独立状态，仍为它保留首列。
+  .path { grid-column: 2; }
 }
-li:hover .preview, li:focus-within .preview { opacity: 1; }
-@media (hover: none) { li .preview { opacity: 1; } }
+li:hover, li:focus-within { background: var(--hover); }
+summary:hover { background: color-mix(in srgb, var(--fg) 8%, var(--surface)); }
+.root-parent { font-weight: 400; color: var(--quiet); }
+.path { min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.path .name, .path .dir, .reason { white-space: normal; overflow-wrap: anywhere; }
+.path .name { font-weight: 500; }
+.reason { flex-basis: 100%; color: var(--quiet); font-size: var(--small); }
+.change {
+  font: 600 1em var(--mono);
+  text-align: center;
+  &[data-status='A'] { color: var(--vscode-gitDecoration-addedResourceForeground); }
+  &[data-status='D'] { color: var(--vscode-gitDecoration-deletedResourceForeground); }
+  &[data-status='M'], &[data-status='R'] { color: var(--vscode-gitDecoration-modifiedResourceForeground); }
+  &[data-status='C'] { color: var(--vscode-gitDecoration-conflictingResourceForeground); }
+}
+.preview { grid-column: 3; }
+// 多条路径时减少重复的链接色，保留所有预览入口和焦点框。
+.list:has(li + li, details + details) li:not(:hover, :focus-within, .current-hit) .preview:enabled { color: var(--quiet); }
+.list li.current-hit {
+  background: var(--vscode-list-inactiveSelectionBackground, var(--hover));
+  color: var(--vscode-list-inactiveSelectionForeground, var(--fg));
+  box-shadow: inset 2px 0 var(--accent);
+  @media (forced-colors: active) { outline: 1px solid Highlight; outline-offset: -1px; }
+}
+.preview:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
 .actions {
-  flex: none;
-  position: sticky;
-  bottom: 0;
   padding-block: 12px;
-  background: var(--surface);
   border-top: 1px solid var(--rule);
   justify-content: flex-end;
-  flex-wrap: wrap;
   button { min-width: 76px; }
 }
-kbd { font: inherit; font-size: var(--small); color: var(--quiet); margin-right: auto; }
+kbd {
+  font: inherit;
+  font-size: var(--small);
+  color: var(--vscode-keybindingLabel-foreground, var(--quiet));
+  background: var(--vscode-keybindingLabel-background, var(--strip));
+  border: 1px solid var(--vscode-keybindingLabel-border, var(--rule));
+  border-bottom: 2px solid var(--vscode-keybindingLabel-bottomBorder, var(--rule));
+  padding: 0 5px;
+  border-radius: 3px;
+  margin-right: auto;
+}
 @media (max-width: 440px) {
-  form { gap: 10px; }
   .editor-header { gap: 3px; }
   .actions button { min-width: 0; }
-  li { padding-left: 12px; }
+  li { padding-left: 8px; }
 }
-@media (max-height: 340px) {
-  form { min-height: 320px; }
+@media (max-height: 420px), (max-width: 440px) {
+  summary { position: static; }
+  .list { scroll-padding-top: 0; }
 }

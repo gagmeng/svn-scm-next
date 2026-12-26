@@ -33,7 +33,17 @@ function showCommitInput(
   groups: readonly CommitGroup[]
 ) {
   return new Promise<string | undefined>(resolve => {
-    dispose();
+    // A second invocation must not dispose an unrelated, unsaved draft.
+    if (panel) {
+      panel.reveal();
+      resolve(undefined);
+      return;
+    }
+    const allowed = new Map(
+      groups.flatMap(group =>
+        group.paths.map(file => [file, group.root] as const)
+      )
+    );
     const current = window.createWebviewPanel(
       "svnCommitMessage",
       l10n.t("Commit message"),
@@ -42,6 +52,7 @@ function showCommitInput(
     );
     panel = current;
     const finish = (value?: string) => {
+      if (panel !== current) return;
       resolve(value);
       current.dispose();
     };
@@ -53,26 +64,71 @@ function showCommitInput(
       }
       resolve(undefined);
     });
+    let picking = false;
+    let previewed = false;
+    const restorePreviewFocus = () => {
+      if (panel === current && current.active && previewed) {
+        previewed = false;
+        void current.webview.postMessage({ command: "restorePreviewFocus" });
+      }
+    };
+    current.onDidChangeViewState(restorePreviewFocus);
     current.webview.onDidReceiveMessage(async event => {
-      if (event.command === "pickCommitMessage") {
-        const previous = await commands.executeCommand<string>(
-          "svn.pickCommitMessage",
-          groups[0]?.root
-        );
-        if (panel === current && typeof previous === "string") {
-          await current.webview.postMessage({
-            command: "setMessage",
-            message: previous
-          });
+      if (panel !== current || !event) return;
+      if (event.command === "pickCommitMessage" && !picking) {
+        picking = true;
+        let previous: string | undefined;
+        try {
+          const root =
+            groups.length > 1
+              ? await window.showQuickPick(
+                  groups.map(group => group.root),
+                  {
+                    placeHolder: l10n.t(
+                      "Select a working copy for message history"
+                    )
+                  }
+                )
+              : groups[0]?.root;
+          if (root && panel === current) {
+            previous = await commands.executeCommand<string>(
+              "svn.pickCommitMessage",
+              root,
+              "selectOnly"
+            );
+          }
+        } finally {
+          picking = false;
+          // Also signal dismissal, so the editor can re-enable its controls.
+          if (panel === current) {
+            await current.webview.postMessage({
+              command: "setMessage",
+              message: previous
+            });
+          }
         }
       } else if (
         event.command === "previewFile" &&
-        typeof event.file === "string"
+        !previewed &&
+        allowed.has(event.file)
       ) {
-        // Keep the dialog open: the user is looking at a file, not leaving.
-        await commands.executeCommand("svn.previewCommitFile", event.file);
+        previewed = true;
+        let opened: boolean | undefined;
+        try {
+          opened = await commands.executeCommand<boolean>(
+            "svn.previewCommitFile",
+            event.file,
+            allowed.get(event.file)
+          );
+        } finally {
+          // An empty diff or error may not take focus away from this panel.
+          // For a real document wait for the next activation, not showTextDocument.
+          if (!opened) restorePreviewFocus();
+        }
       } else if (
         event.command === "commit" &&
+        !picking &&
+        allowed.size > 0 &&
         typeof event.message === "string"
       ) {
         finish(event.message);

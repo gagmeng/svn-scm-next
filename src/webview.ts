@@ -1,7 +1,25 @@
+import * as fs from "fs";
 import * as path from "path";
 import { Uri, Webview } from "vscode";
 
+type ScriptName = "path-highlight" | "commit-message" | "log-table";
+const scripts = new Map<ScriptName, string>();
+
 // tsc 与 Webpack 都把本模块放在扩展的 out 根目录。
+export function webviewScriptPath(name: ScriptName): string {
+  return path.join(__dirname, "..", "media", `${name}.js`);
+}
+
+// 保持单个带 nonce 的脚本，不依赖 Webview 再请求共享资源。
+export function webviewScript(name: ScriptName): string {
+  let script = scripts.get(name);
+  if (script === undefined) {
+    script = fs.readFileSync(webviewScriptPath(name), "utf8");
+    scripts.set(name, script);
+  }
+  return script;
+}
+
 export function stylesheet(
   view: Webview,
   name: "commit-message" | "log-table"

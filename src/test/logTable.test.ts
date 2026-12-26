@@ -93,7 +93,7 @@ suite("Log table view", () => {
     assert.ok(css.includes("table-layout:auto"));
     const block = (selector: string) =>
       css.split(selector + "{")[1]?.split("}")[0] ?? "";
-    assert.ok(block(".clamp-message").includes("overflow-wrap:anywhere"));
+    assert.ok(block(".clamp-message").includes("text-overflow:ellipsis"));
     assert.ok(!block(".clamp-message").includes("max-width"));
     assert.ok(block(".clamp-author").includes("max-width:24ch"));
     assert.ok(block("tbody td.cell-date").includes("white-space:nowrap"));
@@ -288,6 +288,9 @@ suite("Log table view script", () => {
       "the strings must land in the page verbatim"
     );
 
+    const other = logTableScript(JSON.stringify({ title: "另一面板" }));
+    assert.ok(other.includes('const S = {"title":"另一面板"};'));
+    assert.ok(!other.includes('const S = {"title":"T"};'));
     const html = renderLogTableHtml({
       nonce: "nonce123",
       styleUri: "vscode-resource:/log-table.css",
@@ -332,10 +335,18 @@ suite("Log table view script", () => {
 
     const cells = Array.from(rows(window)[0].children) as any[];
     assert.equal(cells[0].textContent, "r12");
+    assert.equal(cells[1].textContent, "Fix the widget");
+    const doc = window.document;
+    assert.ok(doc.getElementById("details").hidden);
+    doc.getElementById("messageButton").click();
+    assert.ok(!doc.getElementById("details").hidden);
     assert.equal(
-      cells[1].textContent,
-      "Fix the widget\nsecond line",
-      "the whole message is rendered; the column wraps it"
+      doc.getElementById("messageText").textContent,
+      state().entries[0].message
+    );
+    assert.match(
+      doc.getElementById("metadata").textContent,
+      /r12.*alice.*2026/
     );
     assert.match(cells[2].textContent, /2026/);
     assert.equal(cells[3].textContent, "alice");
@@ -358,6 +369,125 @@ suite("Log table view script", () => {
     assert.ok(body[marker].textContent.includes("r10"));
   });
 
+  test("紧凑布局只合并实际存在的 BASE，保留比较标记、分页和宽表分界", async () => {
+    let resize: () => void;
+    const mq = {
+      matches: true,
+      addEventListener: (_: string, fn: () => void) => {
+        resize = fn;
+      }
+    };
+    const { window } = openDom(w => {
+      w.matchMedia = () => mq;
+    });
+    const doc = window.document;
+    const entries = state().entries;
+    const page = (count: number) =>
+      state({ entries: entries.slice(0, count), baseRevision: 11 });
+    await postState(window, page(1));
+    assert.ok(doc.querySelector(".base-marker").textContent.includes("r11"));
+    await postState(window, page(3));
+    const check = () => {
+      assert.equal(doc.querySelectorAll(".base-label").length, 1);
+      assert.equal(
+        doc.querySelector(".base-label").closest("tr").dataset.revision,
+        "11"
+      );
+      assert.equal(
+        doc.querySelector(".base-label").textContent,
+        strings.baseMarker
+      );
+      assert.equal(
+        doc.querySelector(".base-label").title,
+        strings.baseMarkerHint
+      );
+      assert.ok(!doc.querySelector(".base-marker"));
+    };
+    check();
+    rows(window)[1].click();
+    doc.getElementById("compare").click();
+    assert.ok(doc.querySelector(".compare-from .base-label"));
+    doc.getElementById("compareBarClear").click();
+    check();
+    mq.matches = false;
+    resize!();
+    assert.ok(!doc.querySelector(".base-label"));
+    assert.equal(
+      doc.querySelector(".base-marker").nextElementSibling.dataset.revision,
+      "11"
+    );
+    mq.matches = true;
+    resize!();
+    check();
+    await postState(
+      window,
+      state({ entries: [entries[0], entries[2]], baseRevision: 11 })
+    );
+    assert.ok(!doc.querySelector(".base-label"));
+    assert.ok(doc.querySelector(".base-marker").textContent.includes("r11"));
+    window.close();
+  });
+
+  test("只在正文独有命中时显示单行片段，保留完整说明和筛选语义", async () => {
+    const { window } = openDom();
+    const doc = window.document;
+    const data = state();
+    data.entries[0].message =
+      "Fix the widget\r\n" +
+      "İ".repeat(30) +
+      "说明".repeat(60) +
+      "Second <img>\nMore";
+    await postState(window, data);
+    const filter = (text: string) => {
+      const input = doc.getElementById("filter");
+      input.value = text;
+      input.dispatchEvent(new window.Event("input"));
+      return rows(window)[0].querySelector(".clamp-message");
+    };
+    assert.equal(
+      filter("author:alice widget 12").textContent,
+      "Fix the widget"
+    );
+    const match = filter("path:widget alice SECOND 12");
+    assert.deepStrictEqual(revisions(window), ["12"]);
+    assert.match(match.textContent, /^…[^\r\n]{0,20}Second <img>/);
+    assert.ok(!match.querySelector("img"));
+    assert.equal(match.title, data.entries[0].message);
+    assert.equal(doc.getElementById("messageText").textContent, match.title);
+    // 模拟宿主发送的新快照，避免在 jsdom 中连上次接收的对象一起改掉。
+    const updated = state();
+    updated.entries[0].message = "Fix the widget\nSecond updated";
+    await postState(window, updated);
+    assert.match(rows(window)[0].textContent, /Second updated/);
+    assert.equal(filter("").textContent, "Fix the widget");
+    window.close();
+  });
+
+  test("刷新已完成的缓存页时显示加载状态，保留行和原分页行为", async () => {
+    const { window } = openDom();
+    const doc = window.document;
+    await postState(window, state());
+    const first = rows(window)[0];
+    const hint = doc.getElementById("loadMoreHint");
+    const footer = doc.getElementById("footer");
+    await postState(window, state({ loading: true }));
+    assert.equal(
+      doc.getElementById("commitsTable").getAttribute("aria-busy"),
+      "true"
+    );
+    assert.equal(hint.textContent, strings.loading);
+    assert.ok(!footer.classList.contains("finished"));
+    assert.ok(doc.getElementById("loadSentinel").hidden);
+    assert.strictEqual(rows(window)[0], first);
+    await postState(window, state({ error: "未连接" }));
+    assert.equal(hint.textContent, "未连接");
+    assert.ok(!doc.getElementById("retry").hidden);
+    await postState(window, state());
+    assert.equal(hint.textContent, strings.allLoaded);
+    assert.ok(footer.classList.contains("finished"));
+    window.close();
+  });
+
   test("selecting a commit lists its changed files", async () => {
     const { window } = openDom();
     await postState(window, state());
@@ -375,6 +505,113 @@ suite("Log table view script", () => {
     );
     assert.ok(files[0].textContent.includes("widget.ts"));
     assert.equal(files[0].querySelector(".action").textContent, "M");
+  });
+
+  test("路径词可以分布在不同行；定位只改变选中项，切换修订或来源清除旧命中", async () => {
+    const { window, posted } = openDom();
+    const doc = window.document;
+    const filter = (value: string) => {
+      const input = doc.getElementById("filter");
+      input.value = value;
+      input.dispatchEvent(new window.Event("input"));
+    };
+    const paths = ["/İ/src/WidGet.ts", "/doc/note", "/test/<img>.ts"];
+    await postState(
+      window,
+      state({
+        paths: {
+          ...state().paths,
+          "12": paths.map(path => ({ path, action: "M" }))
+        }
+      })
+    );
+    const files = doc.getElementById("filesBody");
+    const jump = doc.getElementById("jumpMatch");
+    const before = posted.length;
+    filter("path:/src/wid path:widget path:<img>");
+    assert.deepStrictEqual(revisions(window), ["12"]);
+    assert.deepStrictEqual(
+      Array.from(files.children, (row: any) => row.dataset.path),
+      paths
+    );
+    assert.equal(files.querySelectorAll(".path-match").length, 2);
+    assert.equal(files.querySelector(".dir mark").textContent, "src");
+    assert.equal(files.querySelector(".name mark").textContent, "WidGet");
+    assert.equal(files.querySelectorAll("mark").length, 3);
+    assert.ok(!files.querySelector("img"));
+    assert.equal(jump.hidden, false);
+    assert.ok(jump.textContent.includes("2"));
+    for (const index of [0, 2, 0]) {
+      jump.click();
+      assert.equal(doc.activeElement, files);
+      assert.equal(
+        files.getAttribute("aria-activedescendant"),
+        `path-${index}`
+      );
+      assert.equal(files.querySelector(".selected").title, paths[index]);
+    }
+    assert.equal(posted.length, before);
+    filter("path:src");
+    rows(window)[1].click();
+    assert.equal(files.querySelectorAll(".path-match").length, 2);
+    filter("widget");
+    assert.ok(jump.hidden && !files.querySelector("mark"));
+    filter("path:src");
+    doc.getElementById("source").dispatchEvent(new window.Event("change"));
+    assert.ok(jump.hidden && !files.querySelector(".path-match"));
+    await postState(window, state({ activeKey: "other", paths: {} }));
+    assert.ok(jump.hidden && !doc.getElementById("coverage"));
+    window.close();
+  });
+
+  test("定位长路径时只在目录字段内显示被裁剪的命中，切走后恢复", async () => {
+    const { window } = openDom();
+    const doc = window.document;
+    await postState(window, state());
+    const filter = doc.getElementById("filter");
+    filter.value = "path:src";
+    filter.dispatchEvent(new window.Event("input"));
+    rows(window)[1].click();
+    const dir = doc.querySelector(".path-match .dir");
+    Object.defineProperties(dir, {
+      clientWidth: { value: 100 },
+      scrollWidth: { value: 400 }
+    });
+    dir.getBoundingClientRect = () => new window.DOMRect(200, 0, 100, 22);
+    dir.querySelector("mark").getBoundingClientRect = () =>
+      new window.DOMRect(390, 0, 20, 22);
+    const next = doc.getElementById("jumpMatch");
+    next.click();
+    assert.equal(dir.scrollLeft, 150);
+    assert.equal(dir.textContent, "/trunk/src");
+    next.click();
+    assert.equal(dir.scrollLeft, 0);
+    window.close();
+  });
+
+  test("切源等待期间输入筛选词或收到旧统计不会恢复旧路径", async () => {
+    const { window, posted } = openDom();
+    const doc = window.document;
+    const sources = [{ key: "A" }, { key: "B" }];
+    const a = state({ sources, activeKey: "A" });
+    await postState(window, a);
+    const source = doc.getElementById("source");
+    source.value = "B";
+    source.dispatchEvent(new window.Event("change"));
+    const filter = doc.getElementById("filter");
+    filter.value = "path:src";
+    filter.dispatchEvent(new window.Event("input"));
+    assert.equal(rows(window).length, 0);
+    await postState(window, a);
+    assert.equal(source.value, "B");
+    assert.ok(!doc.querySelector(".file-row, #coverage"));
+    assert.equal(posted.at(-1).command, "selectSource");
+    await postState(window, state({ sources, activeKey: "B" }));
+    assert.equal(filter.value, "path:src");
+    assert.equal(doc.querySelectorAll(".path-match").length, 1);
+    assert.equal(posted.at(-1).key, "B");
+    assert.equal(posted.at(-1).command, "selectRevision");
+    window.close();
   });
 
   test("the page reports the selected revision so the host can count its lines", async () => {
@@ -414,8 +651,12 @@ suite("Log table view script", () => {
     assert.equal(stats.querySelector(".stat-add").textContent, "+12");
     assert.equal(stats.querySelector(".stat-del").textContent, "−3");
     assert.equal(stats.querySelector(".stat-mod").textContent, "~5");
-    assert.match(stats.title, /12 lines added/);
-    assert.match(file.getAttribute("aria-label"), /5 lines modified/);
+    assert.ok(stats.title.includes(strings.statsAdded.replace("{0}", "12")));
+    assert.ok(
+      file
+        .getAttribute("aria-label")
+        .includes(strings.statsModified.replace("{0}", "5"))
+    );
 
     const total = window.document.querySelector("#filesTotal .stats");
     assert.ok(total, "the header carries the selected commit's total");
@@ -424,17 +665,16 @@ suite("Log table view script", () => {
     assert.equal(total.querySelector(".stat-mod").textContent, "~5");
   });
 
-  test("shows a placeholder while counting and a dash when unavailable", async () => {
+  test("统计中和没有统计时只在文件行保留占位符，表头给出说明", async () => {
     const { window } = openDom();
     await postState(window, state());
 
     let file = window.document.querySelector("#filesBody .file-row") as any;
     assert.ok(file.querySelector(".stats-pending"), "pending placeholder");
     assert.equal(file.querySelector(".stats-pending").textContent, "…");
-    assert.ok(
-      window.document.querySelector("#filesTotal .stats-pending"),
-      "header placeholder while pending"
-    );
+    const total = window.document.getElementById("filesTotal");
+    assert.equal(total.textContent, strings.statsPending);
+    assert.equal(total.getAttribute("aria-label"), strings.statsPending);
 
     await postState(window, state({ stats: { "12": null } }));
     file = window.document.querySelector("#filesBody .file-row") as any;
@@ -442,7 +682,50 @@ suite("Log table view script", () => {
     assert.ok(stats.classList.contains("stats-empty"));
     assert.equal(stats.textContent, "—");
     assert.equal(stats.title, strings.statsUnavailable);
-    assert.equal(window.document.querySelector("#filesTotal .stats"), null);
+    assert.equal(total.textContent, strings.statsUnavailable);
+    assert.equal(total.title, strings.statsUnavailable);
+    assert.equal(total.getAttribute("aria-label"), total.title);
+    window.close();
+  });
+
+  test("统计范围只计算当前修订清单，含零行统计，切换后不残留旧口径", async () => {
+    const { window } = openDom();
+    const doc = window.document;
+    const zero = { added: 0, deleted: 0, modified: 0 };
+    const stats = {
+      "trunk/src/widget.ts": zero,
+      "other/hidden": { ...zero, added: 99 }
+    };
+    await postState(window, state({ stats: { "11": stats, "12": {} } }));
+    const total = doc.getElementById("filesTotal");
+    assert.equal(total.textContent, strings.statsUnavailable);
+    rows(window)[1].click();
+    const partial = (template: string) =>
+      template.replace("{0}", "1").replace("{1}", "2");
+    assert.equal(
+      doc.getElementById("coverage").textContent,
+      partial(strings.statsCoverage)
+    );
+    assert.equal(total.querySelector(".stat-add").textContent, "+0");
+    assert.ok(total.title.startsWith(partial(strings.statsScope)));
+    assert.ok(total.title.includes(strings.statsAdded.replace("{0}", "0")));
+    assert.equal(total.getAttribute("aria-label"), total.title);
+    await postState(
+      window,
+      state({
+        stats: {
+          "11": { ...stats, "trunk/src/index.ts": { ...zero, added: 7 } }
+        }
+      })
+    );
+    assert.ok(!doc.getElementById("coverage"));
+    assert.equal(total.querySelector(".stat-add").textContent, "+7");
+    assert.ok(total.title.startsWith(strings.statsAdded.replace("{0}", "7")));
+    assert.equal(total.getAttribute("aria-label"), total.title);
+    await postState(window, state({ paths: {} }));
+    assert.equal(total.textContent, "");
+    assert.ok(!total.hasAttribute("aria-label") && !total.title);
+    window.close();
   });
 
   test("a click keeps the row nodes, so a double click can still fire", async () => {
@@ -678,6 +961,356 @@ suite("Log table view script", () => {
     );
   });
 
+  test("键盘和鼠标比较同一对修订只发一次有序请求，双击不再打开单文件", async () => {
+    for (const keyboard of [true, false]) {
+      const { window, posted } = openDom();
+      await postState(window, state());
+      const doc = window.document;
+      doc.getElementById("compare").click();
+      assert.ok(!doc.getElementById("compareBar").hidden);
+      if (keyboard) {
+        for (const key of ["End", "Enter"]) {
+          doc.activeElement.dispatchEvent(
+            new window.KeyboardEvent("keydown", { key, bubbles: true })
+          );
+        }
+      } else {
+        const row = rows(window)[2];
+        for (const [type, detail] of [
+          ["click", 1],
+          ["click", 2],
+          ["dblclick", 2]
+        ]) {
+          row.dispatchEvent(
+            new window.MouseEvent(type, { detail, bubbles: true })
+          );
+        }
+      }
+      const actions = posted.filter(m => m.command === "runCommand");
+      assert.strictEqual(actions.length, 1);
+      assert.strictEqual(actions[0].action, "compareRevisions");
+      assert.deepStrictEqual(
+        { ...actions[0].args },
+        { from: "9", revision: "12" }
+      );
+      assert.ok(doc.getElementById("compareBar").hidden);
+      window.close();
+    }
+  });
+
+  test("极矮侧栏展开详情、跨滚动容器和异步统计都保留定位", async () => {
+    let resize = () => {};
+    const short = {
+      matches: true,
+      addEventListener: (_: string, fn: () => void) => {
+        resize = fn;
+      }
+    };
+    const { window } = openDom(w => {
+      w.matchMedia = (q: string) =>
+        q.includes("185px") ? short : { matches: true, addEventListener() {} };
+    });
+    const doc = window.document;
+    const files = doc.getElementById("files");
+    const body = doc.getElementById("filesBody");
+    await postState(window, state());
+    doc.getElementById("switchPane").click();
+    files.scrollTop = 900;
+    const details = doc.getElementById("details");
+    details.scrollIntoView = () => {
+      files.scrollTop = 23;
+    };
+    const toggle = doc.getElementById("messageButton");
+    toggle.click();
+    assert.equal(files.scrollTop, 23);
+    toggle.click();
+    assert.equal(files.scrollTop, 900);
+    const selected = body.querySelector(".selected");
+    selected.scrollIntoView = () => {
+      body.scrollTop = 700;
+    };
+    short.matches = false;
+    resize();
+    assert.equal(body.scrollTop, 700);
+    body.getBoundingClientRect = () => ({ top: 0, bottom: 100 });
+    selected.getBoundingClientRect = () => ({
+      top: 60,
+      bottom: 100,
+      height: 40
+    });
+    window.HTMLElement.prototype.getBoundingClientRect = () => ({
+      top: 200,
+      bottom: 250,
+      height: 50
+    });
+    await postState(window, state({ stats: { "12": {} } }));
+    assert.equal(body.scrollTop, 850);
+    body.scrollTop = 200;
+    await postState(window, state());
+    assert.equal(body.scrollTop, 200, "用户手动滚开后不拉回选中行");
+    window.close();
+  });
+
+  test("窄侧栏从多文件详情返回原修订和滚动位置，Esc 先关闭菜单和正文", async () => {
+    const { window, posted } = openDom(w => {
+      w.matchMedia = () => ({ matches: true, addEventListener() {} });
+    });
+    await postState(window, state());
+    const doc = window.document;
+    const byId = (id: string) => doc.getElementById(id);
+    const key = (key: string) =>
+      doc.activeElement.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key, bubbles: true })
+      );
+    assert.ok(byId("files").hidden);
+    rows(window)[1].click();
+    byId("commits").scrollTop = 87;
+    key("Enter");
+    assert.ok(!byId("files").hidden);
+    assert.strictEqual(doc.activeElement, byId("filesBody"));
+    key("ArrowDown");
+    byId("messageButton").click();
+    assert.strictEqual(byId("fullPath").textContent, "/trunk/src/index.ts");
+    key("ContextMenu");
+    assert.ok(byId("menu").classList.contains("open"));
+    key("Escape");
+    assert.ok(!byId("details").hidden);
+    key("Escape");
+    assert.ok(byId("details").hidden);
+    byId("commits").scrollTop = 0;
+    key("Escape");
+    assert.strictEqual(doc.activeElement, byId("commitsTable"));
+    assert.ok(byId("files").hidden);
+    assert.strictEqual(byId("commits").scrollTop, 87);
+    assert.ok(rows(window)[1].classList.contains("selected"));
+    assert.ok(!posted.some(m => m.command === "runCommand"));
+    window.close();
+  });
+
+  test("比较基准被筛掉仍可见，收起筛选不清空条件，切换来源清除基准", async () => {
+    const { window } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    const byId = (id: string) => doc.getElementById(id);
+    byId("compare").click();
+    byId("compareFind").click();
+    byId("filter").value = "author:bob";
+    byId("filter").dispatchEvent(new window.Event("input"));
+    window.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Escape" })
+    );
+    assert.deepStrictEqual(revisions(window), ["11"]);
+    assert.ok(!byId("filtered").hidden);
+    const label = byId("compareBarLabel").textContent;
+    assert.ok(
+      label.includes("r12") && label.includes(strings.compareAnchorFiltered)
+    );
+    await postState(
+      window,
+      state({
+        activeKey: "other",
+        sources: [{ key: "other", userAdded: false }]
+      })
+    );
+    assert.ok(byId("compareBar").hidden);
+    assert.ok(!doc.querySelector("tr.compare-from"));
+    window.close();
+  });
+
+  test("窄侧栏从菜单启动查找时收起菜单，收起查找后保留命中数和条件", async () => {
+    const { window } = openDom(w => {
+      w.matchMedia = () => ({ matches: true, addEventListener() {} });
+    });
+    await postState(window, state());
+    const doc = window.document;
+    const byId = (id: string) => doc.getElementById(id);
+    byId("more").click();
+    assert.ok(byId("menu").classList.contains("open"));
+    doc.activeElement.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key: "f",
+        ctrlKey: true,
+        bubbles: true
+      })
+    );
+    assert.ok(!byId("menu").classList.contains("open"));
+    assert.strictEqual(doc.activeElement, byId("filter"));
+    byId("filter").value = "author:bob";
+    byId("filter").dispatchEvent(new window.Event("input"));
+    doc.activeElement.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+    );
+    assert.strictEqual(doc.activeElement, byId("commitsTable"));
+    assert.strictEqual(byId("filtered").textContent, "1");
+    assert.ok(byId("find").getAttribute("aria-label").includes("author:bob"));
+    assert.ok(byId("find").title.includes(byId("status").textContent));
+    byId("find").click();
+    assert.strictEqual(byId("filter").value, "author:bob");
+    window.close();
+  });
+
+  test("窄侧栏查找与比较入口同步显示命中数、零结果和清空状态", async () => {
+    const { window } = openDom(w => {
+      w.matchMedia = () => ({ matches: true, addEventListener() {} });
+    });
+    await postState(window, state());
+    const doc = window.document;
+    const byId = (id: string) => doc.getElementById(id);
+    const filter = byId("filter");
+    const check = (count: string, expanded: boolean) => {
+      for (const button of [byId("find"), byId("compareFind")]) {
+        assert.strictEqual(
+          button.getAttribute("aria-expanded"),
+          String(expanded)
+        );
+        assert.strictEqual(button.classList.contains("filtered"), !!count);
+        const badge = button.querySelector(".filter-count");
+        assert.strictEqual(badge.hidden, !count);
+        assert.strictEqual(badge.textContent, count);
+        assert.strictEqual(badge.getAttribute("aria-hidden"), "true");
+        assert.strictEqual(button.title, button.getAttribute("aria-label"));
+        if (count) assert.ok(button.title.includes(byId("status").textContent));
+      }
+    };
+    byId("compare").click();
+    byId("compareFind").click();
+    for (const [query, count] of [
+      ["author:bob", "1"],
+      ["author:nobody", "0"]
+    ]) {
+      filter.value = query;
+      filter.dispatchEvent(new window.Event("input"));
+      check(count, true);
+      filter.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+      check(count, false);
+      assert.ok(!byId("compareBar").hidden);
+      byId("compareFind").click();
+    }
+    filter.value = " ";
+    filter.dispatchEvent(new window.Event("input"));
+    check("", true);
+    assert.strictEqual(byId("compareFind").title, strings.filter);
+    window.close();
+  });
+
+  test("表头获取焦点时保留修订，文件导航跟随当前选中项", async () => {
+    const { window } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    const table = doc.getElementById("commitsTable");
+    const files = doc.getElementById("filesBody");
+    const selected = (list: HTMLElement) =>
+      doc.getElementById(list.getAttribute("aria-activedescendant"));
+    rows(window)[1].click();
+    const header = doc.querySelector('th[data-sort="author"]');
+    header.focus();
+    assert.strictEqual(doc.activeElement, header);
+    assert.strictEqual(selected(table).dataset.revision, "11");
+    files.focus();
+    assert.strictEqual(selected(files).dataset.path, "/trunk/src/widget.ts");
+    files.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })
+    );
+    assert.strictEqual(selected(files).dataset.path, "/trunk/src/index.ts");
+    assert.strictEqual(selected(files).getAttribute("aria-selected"), "true");
+    assert.strictEqual(doc.activeElement, files);
+    window.close();
+  });
+
+  test("筛选恢复和重新排序后，比较基准仍有可见标记与读屏说明", async () => {
+    const { window } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    doc.getElementById("compare").click();
+    const filter = doc.getElementById("filter");
+    for (const value of ["author:bob", ""]) {
+      filter.value = value;
+      filter.dispatchEvent(new window.Event("input"));
+    }
+    const checkAnchor = () => {
+      const anchor = doc.querySelector("tr.compare-from");
+      assert.strictEqual(anchor?.dataset.revision, "12");
+      assert.strictEqual(
+        anchor.getAttribute("aria-describedby"),
+        "compareBarLabel"
+      );
+      assert.strictEqual(
+        doc.querySelector("tr.selected").dataset.revision,
+        "11"
+      );
+    };
+    checkAnchor();
+    doc.querySelector('th[data-sort="author"]').click();
+    checkAnchor();
+    doc.getElementById("compareBarClear").click();
+    assert.ok(!doc.querySelector("tr.compare-from, tr[aria-describedby]"));
+    window.close();
+  });
+
+  test("同一修订更新说明时同步刷新摘要和详情", async () => {
+    const { window } = openDom();
+    await postState(window, state());
+    const next = state();
+    next.entries[0].message = "调整后的首行\n新正文";
+    await postState(window, next);
+    assert.strictEqual(
+      rows(window)[0].querySelector(".clamp-message").textContent,
+      "调整后的首行"
+    );
+    assert.strictEqual(
+      window.document.getElementById("messageText").textContent,
+      next.entries[0].message
+    );
+    window.close();
+  });
+
+  test("分隔条支持键盘调整与边界，文件区可以收起再展开", async () => {
+    const { window } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    const divider = doc.getElementById("divider");
+    for (const [key, value] of [
+      ["ArrowUp", 45],
+      ["Home", 20],
+      ["End", 70],
+      ["ArrowUp", 70]
+    ]) {
+      divider.dispatchEvent(new window.KeyboardEvent("keydown", { key }));
+      assert.strictEqual(divider.getAttribute("aria-valuenow"), String(value));
+      assert.strictEqual(
+        doc.getElementById("files").style.flexBasis,
+        `${value}%`
+      );
+    }
+    doc.getElementById("switchPane").click();
+    assert.ok(divider.hidden && doc.getElementById("files").hidden);
+    doc.getElementById("switchPane").click();
+    assert.ok(!divider.hidden && !doc.getElementById("files").hidden);
+    window.close();
+  });
+
+  test("日志详情保留正文和路径中的空白，不把模板缩进显示为空行", () => {
+    const { window } = openDom();
+    try {
+      const doc = window.document;
+      const style = doc.createElement("style");
+      style.textContent = readFileSync(
+        path.resolve(__dirname, "../../css/log-table.css"),
+        "utf8"
+      );
+      doc.head.appendChild(style);
+      const whiteSpace = (id: string) =>
+        window.getComputedStyle(doc.getElementById(id)).whiteSpace;
+      assert.doesNotMatch(whiteSpace("details"), /pre|break-spaces/);
+      assert.strictEqual(whiteSpace("messageText"), "pre-wrap");
+      assert.strictEqual(whiteSpace("fullPath"), "pre-wrap");
+    } finally {
+      window.close();
+    }
+  });
+
   test("a plain click clears nothing when no row is pinned", async () => {
     const { window, posted } = openDom();
     await postState(window, state());
@@ -731,6 +1364,113 @@ suite("Log table view script", () => {
       !labels.some((l: string) => l.includes(strings.updateTo)),
       "the pair menu replaces the single-row actions"
     );
+  });
+
+  test("右键菜单按操作对象标识，边缘反向展开，缩放后归还键盘焦点", async () => {
+    const { window } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    const menu = doc.getElementById("menu");
+    menu.getBoundingClientRect = () => ({ width: 200, height: 180 });
+    const context = (row: Element) =>
+      row.dispatchEvent(
+        new window.MouseEvent("contextmenu", {
+          bubbles: true,
+          clientX: window.innerWidth - 10,
+          clientY: window.innerHeight - 14
+        })
+      );
+    context(rows(window)[1]);
+    assert.equal(menu.querySelector(".menu-object").textContent, "r11");
+    assert.match(menu.getAttribute("aria-label"), /r11/);
+    assert.equal(menu.style.left, `${window.innerWidth - 210}px`);
+    assert.equal(menu.style.top, `${window.innerHeight - 194}px`);
+    assert.equal(doc.activeElement, menu.querySelector("button"));
+    const lastItem = menu.querySelector("button:last-child");
+    lastItem.dispatchEvent(
+      new window.MouseEvent("pointermove", { bubbles: true })
+    );
+    assert.equal(doc.activeElement, lastItem);
+    window.dispatchEvent(new window.Event("resize"));
+    assert.ok(!menu.classList.contains("open"));
+    assert.equal(doc.activeElement, doc.getElementById("commitsTable"));
+    const files = doc.getElementById("filesBody");
+    files.focus();
+    files.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        bubbles: true,
+        key: "F10",
+        shiftKey: true
+      })
+    );
+    const heading = menu.querySelector(".menu-object");
+    assert.equal(heading.getAttribute("role"), "presentation");
+    assert.equal(heading.querySelector("strong").textContent, "r11");
+    assert.equal(heading.querySelector("span").textContent, "src/widget.ts");
+    assert.equal(heading.title, "/trunk/src/widget.ts");
+    assert.ok(menu.getAttribute("aria-label").includes(heading.title));
+    window.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Escape" })
+    );
+    assert.equal(doc.activeElement, files);
+    doc.getElementById("more").click();
+    assert.ok(!menu.querySelector(".menu-object"));
+    assert.equal(menu.getAttribute("aria-label"), strings.more);
+    window.close();
+  });
+
+  test("键盘打开文件和修订菜单时，VS Code 不再弹出第二个菜单", async () => {
+    const { window } = openDom();
+    const doc = window.document;
+    const menu = doc.getElementById("menu");
+    let hostMenus = 0;
+    window.addEventListener("contextmenu", (event: MouseEvent) => {
+      if (!event.defaultPrevented) hostMenus++;
+    });
+    const checkMenu = (id: string, key: string) => {
+      const list = doc.getElementById(id);
+      list.focus();
+      list.dispatchEvent(
+        new window.KeyboardEvent("keydown", {
+          key,
+          shiftKey: key === "F10",
+          bubbles: true,
+          cancelable: true
+        })
+      );
+      assert.ok(menu.classList.contains("open"));
+      // 菜单键松开还会向当前焦点按钮派发原生事件。
+      doc.activeElement.dispatchEvent(
+        new window.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true
+        })
+      );
+      assert.equal(hostMenus, 0);
+      window.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Escape" })
+      );
+      assert.ok(!menu.classList.contains("open"));
+      assert.equal(doc.activeElement, list);
+    };
+
+    await postState(window, state());
+    checkMenu("filesBody", "F10");
+    checkMenu("commitsTable", "ContextMenu");
+
+    const entry = state().entries[0];
+    const entries = Array.from({ length: 2040 }, (_, i) => ({
+      ...entry,
+      revision: String(2040 - i)
+    }));
+    // 新页仍包含已选中的 r12，菜单应定位到它并复用原有文件行。
+    await postState(window, state({ entries }));
+    assert.ok(rows(window).length < entries.length);
+    const file = doc.querySelector(".file-row");
+    assert.equal(file?.dataset.path, "/trunk/src/widget.ts");
+    checkMenu("commitsTable", "F10");
+    assert.equal(doc.querySelector(".file-row"), file, "菜单不重建当前文件行");
+    window.close();
   });
 
   test("a file's context menu uses the same action field", async () => {
@@ -845,6 +1585,31 @@ suite("Log table view script", () => {
       }
       await postState(window, state());
       assert.equal(window.document.querySelector("#retry").hidden, true);
+      window.close();
+    });
+
+    test("无匹配时不自动翻页，可清空筛选或手动继续；加载全部时取消按钮常驻", async () => {
+      const { window, posted, observers } = openObserved();
+      const byId = (id: string) => window.document.getElementById(id);
+      await postState(window, state({ isComplete: false }));
+      byId("filter").value = "missing";
+      byId("filter").dispatchEvent(new window.Event("input"));
+      fire(observers[0]);
+      assert.strictEqual(loadsIn(posted), 0);
+      assert.ok(!byId("emptyAction").hidden && !byId("loadMore").hidden);
+      assert.strictEqual(byId("emptyAction").textContent, strings.clearFilter);
+      byId("emptyAction").click();
+      assert.strictEqual(revisions(window).length, 3);
+      assert.strictEqual(byId("footer").parentElement, byId("commits"));
+      byId("loadAll").click();
+      await postState(
+        window,
+        state({ isComplete: false, loading: true, loadingAll: true })
+      );
+      assert.strictEqual(byId("footer").parentElement, window.document.body);
+      assert.strictEqual(byId("loadAll").textContent, strings.cancelLoading);
+      byId("loadAll").click();
+      assert.strictEqual(posted.at(-1).command, "cancelLoadAll");
       window.close();
     });
 

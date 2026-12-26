@@ -1,5 +1,5 @@
 import * as path from "path";
-import { l10n, window } from "vscode";
+import { l10n, Uri, window } from "vscode";
 import { configuration } from "../helpers/configuration";
 import {
   collapseCoveredTargets,
@@ -9,8 +9,8 @@ import {
 } from "../helpers/explorerTargets";
 import { Repository } from "../repository";
 import { handleSvnError } from "../svnErrorHandler";
-import SvnError from "../svnError";
-import { svnErrorCodes } from "../svn";
+import { isCancellationError } from "../cancellation";
+import { normalizePath } from "../util";
 import { Command } from "./command";
 
 export class Update extends Command {
@@ -19,24 +19,10 @@ export class Update extends Command {
   }
 
   public async execute(repository: Repository, ...args: unknown[]) {
-    const ignoreExternals = configuration.get<boolean>(
-      "update.ignoreExternals",
-      true
-    );
-    const showUpdateMessage = configuration.get<boolean>(
-      "showUpdateMessage",
-      true
-    );
-
-    // Explorer passes the clicked Uri plus the selected Uris. Update only
-    // those paths (files or folders); the status bar and command palette
-    // pass no Uri and keep updating the whole working copy.
+    // 资源管理器传入选中的 URI；状态栏和命令面板不传 URI，更新整个工作副本。
     const explorerUris = extractExplorerUris(args);
     if (explorerUris) {
       await this.runByRepository(explorerUris, async (repo, resources) => {
-        // Unversioned/ignored paths make `svn update` fail (E155007/E155010),
-        // so split them out: tell the user about the unversioned ones, skip
-        // ignored ones silently, and update only versioned targets.
         const { versioned, unversioned } = await resolveVersionedTargets(
           repo,
           resources
@@ -49,61 +35,60 @@ export class Update extends Command {
             )
           );
         }
-        if (versioned.length === 0) {
-          return;
-        }
-        // A folder together with one of its files would otherwise make
-        // `svn update` walk and report the child path twice.
-        const targets = await Promise.all(
-          versioned.map(async uri => ({
-            path: uri.fsPath,
-            isDirectory: await isDirectoryOnDisk(uri)
-          }))
-        );
-        const paths = collapseCoveredTargets(targets);
-        if (paths.length === 0) {
-          return;
-        }
-        await this.updatePaths(repo, paths, ignoreExternals, showUpdateMessage);
+        await updatePaths(repo, versioned);
       });
       return;
     }
-
-    await this.updatePaths(
-      repository,
-      undefined,
-      ignoreExternals,
-      showUpdateMessage
-    );
+    await updatePaths(repository);
   }
+}
 
-  private async updatePaths(
-    repository: Repository,
-    paths: string[] | undefined,
-    ignoreExternals: boolean,
-    showUpdateMessage: boolean
-  ): Promise<void> {
-    try {
-      // 更新可能拉取几百 MB，进度条上的取消按钮真的会杀掉 svn 进程。
-      const result = await repository.updateRevision(
-        ignoreExternals,
-        true,
-        paths
-      );
-
-      if (showUpdateMessage) {
-        window.showInformationMessage(result);
-      }
-    } catch (error) {
-      // 用户点击取消不是失败：不弹错误、不提示重试。
-      if (
-        error instanceof SvnError &&
-        error.svnErrorCode === svnErrorCodes.Cancelled
-      ) {
-        window.showInformationMessage(l10n.t("Update cancelled."));
-        return;
-      }
+/** 只有省略目标参数才表示整仓更新，显式空选择不执行任何操作。 */
+export async function updatePaths(
+  repository: Repository,
+  resources?: readonly Uri[],
+  depth?: "empty"
+): Promise<boolean> {
+  let paths: string[] | undefined;
+  if (depth === "empty") {
+    // 传入变更每行只代表一个路径。目录和显式选中的子项都必须保留。
+    if (!resources?.length) return false;
+    paths = [
+      ...new Map(
+        resources.map(uri => [normalizePath(uri.fsPath), uri.fsPath])
+      ).values()
+    ];
+  } else if (resources) {
+    const targets = await Promise.all(
+      resources.map(async uri => ({
+        path: uri.fsPath,
+        isDirectory: await isDirectoryOnDisk(uri)
+      }))
+    );
+    paths = collapseCoveredTargets(targets);
+    if (!paths.length) return false;
+  }
+  try {
+    const ignoreExternals = configuration.get<boolean>(
+      "update.ignoreExternals",
+      true
+    );
+    const result = await repository.updateRevision(
+      ignoreExternals,
+      true,
+      paths,
+      depth
+    );
+    if (configuration.get<boolean>("showUpdateMessage", true)) {
+      window.showInformationMessage(result);
+    }
+    return true;
+  } catch (error) {
+    if (isCancellationError(error)) {
+      window.showInformationMessage(l10n.t("Update cancelled."));
+    } else {
       await handleSvnError(error, "update", repository.root);
     }
+    return false;
   }
 }

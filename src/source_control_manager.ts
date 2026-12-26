@@ -22,6 +22,7 @@ import {
 import { debounce } from "./decorators";
 import { readdir, stat } from "./fs";
 import { configuration } from "./helpers/configuration";
+import { parseInfoXml } from "./parser/infoParser";
 import { RemoteRepository } from "./remoteRepository";
 import { Repository } from "./repository";
 import { Svn, svnErrorCodes } from "./svn";
@@ -30,6 +31,7 @@ import {
   anyEvent,
   dispose,
   filterEvent,
+  fixPegRevision,
   IDisposable,
   isDescendant,
   isSvnFolder,
@@ -393,8 +395,13 @@ export class SourceControlManager implements IDisposable {
     fsPath: string
   ): Promise<ISvnInfo | undefined> {
     try {
-      const repository = await this.svn.open(fsPath, fsPath);
-      const info = await repository.getInfo("", undefined, true);
+      // 手填的工作副本路径也可能是文件，不能把它当作进程工作目录。
+      const result = await this.svn.exec("", [
+        "info",
+        "--xml",
+        fixPegRevision(fsPath)
+      ]);
+      const info = await parseInfoXml(result.stdout);
 
       return info.url ? info : undefined;
     } catch (error) {

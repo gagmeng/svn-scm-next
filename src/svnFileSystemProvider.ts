@@ -12,6 +12,8 @@ import {
   window,
   FileChangeType
 } from "vscode";
+import { isUtf8 } from "buffer";
+import { decodeText } from "./encoding";
 import { SourceControlManager } from "./source_control_manager";
 import { fromSvnUri } from "./uri";
 import { SvnUriAction, RepositoryChangeEvent } from "./common/types";
@@ -162,14 +164,18 @@ export class SvnFileSystemProvider implements FileSystemProvider, Disposable {
       if (action === SvnUriAction.SHOW) {
         return await repository.showBuffer(fsPath, extra.ref);
       }
+      let log: Buffer | undefined;
       if (action === SvnUriAction.LOG) {
-        return await repository.plainLogBuffer();
+        log = await repository.plainLogBuffer();
+      } else if (action === SvnUriAction.LOG_REVISION && extra.revision) {
+        log = await repository.plainLogByRevisionBuffer(extra.revision);
+      } else if (action === SvnUriAction.LOG_SEARCH && extra.search) {
+        log = await repository.plainLogByTextBuffer(extra.search);
       }
-      if (action === SvnUriAction.LOG_REVISION && extra.revision) {
-        return await repository.plainLogByRevisionBuffer(extra.revision);
-      }
-      if (action === SvnUriAction.LOG_SEARCH && extra.search) {
-        return await repository.plainLogByTextBuffer(extra.search);
+      if (log) {
+        // 非 XML 日志含本地代码页的日期，虚拟文档统一提供 UTF-8。
+        // 文件内容和补丁仍须保留原始字节。
+        return isUtf8(log) ? log : Buffer.from(decodeText(log), "utf8");
       }
       if (action === SvnUriAction.PATCH) {
         return await repository.patchBuffer([fsPath]);

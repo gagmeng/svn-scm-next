@@ -1,4 +1,5 @@
 import { l10n, window } from "vscode";
+import { isCancellationError } from "../cancellation";
 import { svnErrorCodes } from "../svn";
 import SvnError from "../svnError";
 import { handleSvnError } from "../svnErrorHandler";
@@ -49,7 +50,8 @@ export function isOutOfDateError(error: unknown): error is SvnError {
  */
 export async function offerUpdateForOutOfDateCommit(
   repository: Repository,
-  error: unknown
+  error: unknown,
+  batch = false
 ): Promise<OutOfDateRecovery | undefined> {
   if (!isOutOfDateError(error)) {
     return undefined;
@@ -57,18 +59,17 @@ export async function offerUpdateForOutOfDateCommit(
 
   const retryLabel = l10n.t("Update and Retry");
   const updateOnlyLabel = l10n.t("Update Only");
-  const cancelLabel = l10n.t("Cancel");
+  // VS Code 会为模态框提供取消按钮，关闭或按 Esc 也按取消处理。
   const choice = await window.showWarningMessage(
     l10n.t(
       "Commit failed because the working copy is out of date. Update first and retry the commit?"
     ),
-    { modal: true },
+    { modal: true, ...(batch ? { detail: repository.workspaceRoot } : {}) },
     retryLabel,
-    updateOnlyLabel,
-    cancelLabel
+    updateOnlyLabel
   );
 
-  if (!choice || choice === cancelLabel) {
+  if (choice !== retryLabel && choice !== updateOnlyLabel) {
     return "cancelled";
   }
 
@@ -80,11 +81,11 @@ export async function offerUpdateForOutOfDateCommit(
   try {
     await repository.updateRevision(ignoreExternals, true);
   } catch (updateError: unknown) {
-    if (
-      updateError instanceof SvnError &&
-      updateError.svnErrorCode === svnErrorCodes.Cancelled
-    ) {
+    if (isCancellationError(updateError)) {
       window.showInformationMessage(l10n.t("Update cancelled."));
+    } else if (batch) {
+      // A failed update is a failed group, not a user-requested skip.
+      throw updateError;
     } else {
       await handleSvnError(updateError, "update", repository.root);
     }
@@ -112,12 +113,17 @@ export async function offerUpdateForOutOfDateCommit(
  */
 export async function commitWithOutOfDateRecovery(
   repository: Repository,
-  attempt: () => Promise<string>
+  attempt: () => Promise<string>,
+  batch = false
 ): Promise<string | undefined> {
   try {
     return await attempt();
   } catch (error: unknown) {
-    const recovery = await offerUpdateForOutOfDateCommit(repository, error);
+    const recovery = await offerUpdateForOutOfDateCommit(
+      repository,
+      error,
+      batch
+    );
     if (recovery === undefined) {
       throw error;
     }

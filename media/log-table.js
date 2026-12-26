@@ -4,6 +4,18 @@
 
     const el = {
       source: document.getElementById("source"),
+      more: document.getElementById("more"),
+      compare: document.getElementById("compare"),
+      compareFind: document.getElementById("compareFind"),
+      filterHelp: document.getElementById("filterHelp"),
+      filterHint: document.getElementById("filterHint"),
+      emptyAction: document.getElementById("emptyAction"),
+      divider: document.getElementById("divider"),
+      messageButton: document.getElementById("messageButton"),
+      details: document.getElementById("details"),
+      metadata: document.getElementById("metadata"),
+      messageText: document.getElementById("messageText"),
+      fullPath: document.getElementById("fullPath"),
       find: document.getElementById("find"),
       switchPane: document.getElementById("switchPane"),
       refresh: document.getElementById("refresh"),
@@ -17,6 +29,7 @@
       commitsBody: document.getElementById("commitsBody"),
       files: document.getElementById("files"),
       fileCount: document.getElementById("fileCount"),
+      jumpMatch: document.getElementById("jumpMatch"),
       filesTotal: document.getElementById("filesTotal"),
       footer: document.getElementById("footer"),
       retry: document.getElementById("retry"),
@@ -49,6 +62,7 @@
 
     let sort = { column: "revision", ascending: false };
     let filterText = "";
+    let query = parseQuery(filterText);
     let selectedRevision = undefined;
     /**
      * The pinned first revision of a comparison, or undefined.
@@ -263,7 +277,6 @@
       const needle = filterText.trim();
       let rows = state.entries;
       if (needle) {
-        const query = parseQuery(needle);
         rows = rows.filter(function (e) {
           return entryMatchesQuery(e, query);
         });
@@ -293,8 +306,20 @@
       // which is the standard way a toolbar shows work without moving.
       el.refresh.classList.toggle("spinning", Boolean(state.loading));
       el.refresh.disabled = state.loading || !state.sources.length;
-      el.filter.disabled = el.find.disabled = !state.sources.length;
-      el.find.classList.toggle("filtered", Boolean(filterText.trim()));
+      el.filter.disabled = !state.sources.length;
+      const filtered = Boolean(filterText.trim());
+      const title = filtered ? S.filtered + ": " + filterText + " · " + el.status.textContent : S.filter;
+      for (const button of [el.find, el.compareFind]) {
+        const badge = button.querySelector(".filter-count");
+        badge.hidden = !filtered;
+        badge.textContent = filtered ? String(count) : "";
+        button.disabled = el.filter.disabled;
+        button.classList.toggle("filtered", filtered);
+        button.title = title;
+        button.setAttribute("aria-label", title);
+      }
+      el.emptyAction.hidden = !!state.error || (state.sources.length > 0 && (!filtered || count > 0));
+      el.emptyAction.textContent = state.sources.length ? S.clearFilter : S.addSource;
     }
 
     // 相同目录名常见于不同仓库的 trunk，保留足以区分它们的上级路径。
@@ -352,44 +377,70 @@
     let lastRenderSort;
     let lastRenderFilter;
     let lastRenderBase;
-    /** The revisions currently in the body, in draw order. */
-    let drawnRevisions = [];
+    /** 保存实际渲染的条目；同一修订的说明、作者和时间仍可能改变。 */
+    let drawnEntries = [];
 
-    function rowFor(entry) {
+    // 仅当修订号、作者和首行无法解释命中时，才用正文片段替换摘要。
+    function messageSummary(entry) {
+      const message = (entry.message || "").trim();
+      const first = message.split(/\r?\n/, 1)[0];
+      if (!query.words.length || first.length === message.length) return first || S.blankMessage;
+      const visible = (entry.revision + " " + (entry.author || "") + " " + first).toLowerCase();
+      const word = query.words.find(term => !visible.includes(term));
+      if (!word) return first;
+      const body = message.slice(first.length).trimStart();
+      const folded = body.toLowerCase();
+      let hit = folded.indexOf(word);
+      if (hit < 0) return first;
+      // 少数 Unicode 字符转为小写后长度会变，片段仍要从原文的同一位置截取。
+      if (folded.length !== body.length) {
+        let original = 0;
+        for (const char of body) {
+          hit -= char.toLowerCase().length;
+          if (hit < 0) break;
+          original += char.length;
+        }
+        hit = original;
+      }
+      // 留出少量上下文，长行中的命中也能出现在窄侧栏的开头。
+      let start = Math.max(body.lastIndexOf("\n", hit) + 1, hit - 10);
+      if (start > 0 && /[\uDC00-\uDFFF]/.test(body[start])) start--;
+      const end = body.indexOf("\n", hit);
+      return "… " + body.slice(start, end < 0 ? undefined : end).trim();
+    }
+
+    function rowFor(entry, inlineBase) {
       const tr = document.createElement("tr");
       tr.dataset.revision = entry.revision;
       tr.id = "rev-" + entry.revision;
-      tr.setAttribute("aria-selected", String(entry.revision === selectedRevision));
-      if (entry.revision === selectedRevision) {
-        tr.className = "selected";
-        el.commitsTable.setAttribute("aria-activedescendant", tr.id);
-      }
-
       // Column order matches the header: Revision, Message, Date, Author.
       // Message sits next to the revision so the thing a log is read for is
       // visible without scanning past the metadata columns.
       const rev = document.createElement("td");
       rev.className = "num cell-revision";
       rev.textContent = "r" + entry.revision;
+      if (inlineBase) {
+        const label = document.createElement("span");
+        label.className = "base-label";
+        label.textContent = S.baseMarker;
+        label.title = S.baseMarkerHint;
+        rev.appendChild(label);
+      }
 
       const message = document.createElement("td");
       message.className = "cell-message";
-      // The whole message, not its first line: the clamp block wraps it at
-      // its max width, so a multi-line commit message is readable in the
-      // table instead of forcing a hover on every row.
       const messageText = document.createElement("div");
       messageText.className = "clamp-message";
-      messageText.textContent = entry.message || S.blankMessage;
+      messageText.textContent = messageSummary(entry);
       messageText.title = entry.message || S.blankMessage;
       message.appendChild(messageText);
 
       const date = document.createElement("td");
       date.className = "cell-date";
       const rel = formatRelative(entry.date);
-      date.textContent = formatDate(entry.date);
-      if (rel) {
-        date.title = rel;
-      }
+      const timestamp = formatDate(entry.date);
+      date.textContent = timestamp;
+      date.title = rel ? timestamp + " · " + rel : timestamp;
 
       const author = document.createElement("td");
       author.className = "cell-author";
@@ -435,15 +486,23 @@
       return index === -1 ? rows.length : index;
     }
 
+    // 只有分界处正好是 BASE 本身时才能合并。被筛掉或未加载的修订仍用独立分隔行。
+    function baseLayout(rows, base) {
+      const index = markerIndex(rows, base);
+      if (compact && index >= 0 && Number(rows[index]?.revision) === base) {
+        return { marker: -1, inline: index };
+      }
+      return { marker: index, inline: -1 };
+    }
+
     // ------------------------------------------------------------------
     // Virtualized rendering for very large histories
     //
     // Below the threshold the incremental-append path is kept as-is; above
     // it, mounting ten thousand rows into the DOM at once stalls the webview,
     // so only a window around the scroll position is mounted and spacer rows
-    // preserve the scrollbar geometry. Row heights vary (long messages wrap),
-    // so the spacer math uses a measured average that self-corrects after
-    // every window draw.
+    // preserve the scrollbar geometry.
+    // 两行摘要与宽表格行高不同，布局或字号变化时按实际高度重算占位。
     // ------------------------------------------------------------------
     const VIRTUAL_THRESHOLD = 1500;
     const WINDOW_OVERSCAN = 15;
@@ -469,7 +528,7 @@
       const vpH = container.clientHeight || 400;
       const rowH = virtual.rowHeight;
       const markerH = virtual.markerHeight;
-      const mi = markerIndex(rows, base);
+      const { marker: mi, inline } = baseLayout(rows, base);
       const winSize = Math.ceil(vpH / rowH) + WINDOW_OVERSCAN * 2;
       // The BASE marker sits above row `mi` and shifts every row after it
       // down by its height, so the scroll position translates into a row
@@ -496,7 +555,7 @@
         if (mi !== -1 && i === mi) {
           el.commitsBody.appendChild(baseMarkerRow(base));
         }
-        el.commitsBody.appendChild(rowFor(rows[i]));
+        el.commitsBody.appendChild(rowFor(rows[i], i === inline));
       }
       // A BASE marker below every row only appears when the window reaches
       // the very end of the list.
@@ -518,18 +577,29 @@
       let count = 0;
       const drawn = el.commitsBody.querySelectorAll("tr[data-revision]");
       Array.prototype.forEach.call(drawn, function (tr) {
-        total += tr.offsetHeight;
+        total += tr.getBoundingClientRect().height;
         count++;
       });
       if (count > 0 && total > 0) {
         virtual.rowHeight = total / count;
+        // 首次挂载就修正占位高度，避免 End 或拖动滚动条时先跳到错误的行。
+        const delta = virtual.rowHeight - rowH;
+        if (delta && first > 0) {
+          const cell = el.commitsBody.firstElementChild.firstElementChild;
+          cell.style.height = parseFloat(cell.style.height) + first * delta + "px";
+        }
+        if (delta && last < rows.length) {
+          const cell = el.commitsBody.lastElementChild.firstElementChild;
+          cell.style.height = parseFloat(cell.style.height) + (rows.length - last) * delta + "px";
+        }
       }
       const marker = el.commitsBody.querySelector("tr.base-marker");
       if (marker && marker.offsetHeight > 0) {
         virtual.markerHeight = marker.offsetHeight;
       }
 
-      drawnRevisions = rows.map(row => row.revision);
+      // 虚拟窗口只挂载少量行，不能当作完整列表的可复用前缀。
+      drawnEntries = [];
       applyCommitSelection();
     }
 
@@ -558,6 +628,7 @@
         selectedPath = undefined;
       }
       const previousScrollTop = el.commits.scrollTop;
+      el.compare.disabled = selectedRevision === undefined;
 
       if (rows.length === 0) {
         // Clear the virtualized state too: leaving virtualActive/rows behind
@@ -566,7 +637,7 @@
         virtualActive = false;
         virtual.rows = [];
         el.commitsBody.textContent = "";
-        drawnRevisions = [];
+        drawnEntries = [];
         el.commitsTable.hidden = true;
         el.commitsPlaceholder.hidden = Boolean(state.error);
         el.commitsTable.removeAttribute("aria-activedescendant");
@@ -594,6 +665,22 @@
       const base = state.baseRevision;
       const sortKey = sort.column + (sort.ascending ? "+" : "-");
 
+      const headers = el.commitsTable.querySelectorAll("thead th");
+      headers.forEach(function (th) {
+        const column = th.dataset.sort;
+        th.setAttribute("aria-sort", column !== sort.column ? "none" : sort.ascending ? "ascending" : "descending");
+        const arrow = th.querySelector(".arrow");
+        if (arrow) {
+          arrow.remove();
+        }
+        if (column === sort.column) {
+          const span = document.createElement("span");
+          span.className = "arrow";
+          span.setAttribute("aria-hidden", "true");
+          th.appendChild(span);
+        }
+      });
+
       if (rows.length > VIRTUAL_THRESHOLD) {
         virtualActive = true;
         virtual.rows = rows;
@@ -609,22 +696,6 @@
         if (!sameView) {
           el.commits.scrollTop = 0;
         }
-
-        const headersV = el.commitsTable.querySelectorAll("thead th");
-        headersV.forEach(function (th) {
-          const column = th.dataset.sort;
-          th.setAttribute("aria-sort", column !== sort.column ? "none" : sort.ascending ? "ascending" : "descending");
-          const arrow = th.querySelector(".arrow");
-          if (arrow) {
-            arrow.remove();
-          }
-          if (column === sort.column) {
-            const span = document.createElement("span");
-            span.className = "arrow";
-            span.setAttribute("aria-hidden", "true");
-            th.appendChild(span);
-          }
-        });
 
         lastRenderKey = state.activeKey;
         lastRenderFirst = rows[0].revision;
@@ -652,27 +723,36 @@
         !filterChanged &&
         !baseChanged &&
         sameSource &&
-        drawnRevisions.length > 0 &&
-        drawnRevisions.length <= rows.length &&
+        drawnEntries.length > 0 &&
+        drawnEntries.length <= rows.length &&
         String(rows[0].revision) === String(lastRenderFirst) &&
-        drawnRevisions.every(
-          (revision, index) => String(rows[index].revision) === String(revision)
+        drawnEntries.every(
+          (entry, index) => rows[index].revision === entry.revision
         );
-      const isAppend = isPrefix && rows.length > drawnRevisions.length;
+      const isAppend = isPrefix && rows.length > drawnEntries.length;
       // A state that carries the *same* rows in the same order — typically a
       // loading-flag flip while a request starts or ends — must not rebuild
       // the body at all: rebuilding wiped the scroll position even though
       // nothing the user is looking at had moved.
-      const isSame = isPrefix && rows.length === drawnRevisions.length;
+      const isSame = isPrefix && rows.length === drawnEntries.length;
 
+      const { marker: newMarkerIndex, inline } = baseLayout(rows, base);
+      if (isPrefix) {
+        // 只替换元数据改变的行；分页、统计结果到达时保留原节点和双击目标。
+        drawnEntries.forEach((entry, index) => {
+          const next = rows[index];
+          if (entry.message !== next.message || entry.author !== next.author || entry.date !== next.date) {
+            document.getElementById("rev-" + entry.revision)?.replaceWith(rowFor(next, index === inline));
+          }
+        });
+      }
       if (!isSame) {
         if (!isAppend) {
           el.commitsBody.textContent = "";
-          drawnRevisions = [];
+          drawnEntries = [];
         }
 
-        const startIndex = isAppend ? drawnRevisions.length : 0;
-        const newMarkerIndex = markerIndex(rows, base);
+        const startIndex = isAppend ? drawnEntries.length : 0;
         if (isAppend) {
           // BASE 此前画在表尾（已加载区间全在 BASE 之上）。追加的更早提交
           // 可能落在 BASE 之下，标记就该上移；先移除旧标记再按新位置重画，
@@ -689,31 +769,15 @@
           if (markerAfterAppend && index === newMarkerIndex) {
             el.commitsBody.appendChild(baseMarkerRow(base));
           }
-          el.commitsBody.appendChild(rowFor(rows[index]));
+          el.commitsBody.appendChild(rowFor(rows[index], index === inline));
         }
         // BASE 位于全部新增行之后（本页每条都在 BASE 之上）。
         if (markerAfterAppend && newMarkerIndex === rows.length) {
           el.commitsBody.appendChild(baseMarkerRow(base));
         }
 
-        drawnRevisions = rows.map(row => row.revision);
       }
-
-      const headers = el.commitsTable.querySelectorAll("thead th");
-      headers.forEach(function (th) {
-        const column = th.dataset.sort;
-        th.setAttribute("aria-sort", column !== sort.column ? "none" : sort.ascending ? "ascending" : "descending");
-        const arrow = th.querySelector(".arrow");
-        if (arrow) {
-          arrow.remove();
-        }
-        if (column === sort.column) {
-          const span = document.createElement("span");
-          span.className = "arrow";
-          span.setAttribute("aria-hidden", "true");
-          th.appendChild(span);
-        }
-      });
+      drawnEntries = rows;
 
       // Appending a page (or redrawing unchanged rows) must not jump the list
       // back to the top: the user is at the bottom, reading the end. Any other
@@ -726,32 +790,184 @@
       lastRenderFilter = filterText;
       lastRenderBase = base;
 
-      // A freshly appended row must carry the comparison anchor too, or the
-      // marker would be invisible until the next full redraw. `rowFor` cannot
-      // apply it because the anchor changes without a redraw.
-      applyCompareMarkers();
+      // 筛选、排序、翻页与虚拟滚动共享同一套选中态和比较基准。
+      applyCommitSelection();
     }
 
-    const shortView = window.matchMedia?.("(max-height: 270px)");
+    const sidebar = document.body.classList.contains("sidebar");
+    const narrow = window.matchMedia?.("(max-width: 639px), (max-height: 359px)");
+    let compact = sidebar || Boolean(narrow?.matches);
+    let collapsed = false;
+    let listScroll = 0;
+    document.body.classList.toggle("compact-layout", compact);
+
+    // 侧栏只在请求详情时切换整页；宽编辑器保留用户设置的分区高度和折叠状态。
     function showFiles(show) {
-      const files = Boolean(show && shortView?.matches && selectedRevision !== undefined);
-      document.body.classList.toggle("show-files",files);
-      el.switchPane.setAttribute("aria-pressed",String(files));
+      const hasSelection = selectedRevision !== undefined;
+      const wasInFiles = document.body.classList.contains("show-files");
+      const inFiles = compact && show && hasSelection;
+      if (inFiles && !wasInFiles) listScroll = el.commits.scrollTop;
+      document.body.classList.toggle("show-files", inFiles);
+      if (!inFiles && wasInFiles) el.commits.scrollTop = listScroll;
+      const visible = hasSelection && (compact ? inFiles : !collapsed);
+      el.files.hidden = !visible;
+      el.divider.hidden = !visible || compact;
+      el.switchPane.setAttribute("aria-expanded", String(visible));
       const count = (state.paths[selectedRevision] || []).length;
-      el.switchPane.textContent = files ? S.revisions : S.files + " (" + count + ")";
-      el.switchPane.disabled = selectedRevision === undefined;
+      el.switchPane.textContent = inFiles ? "← " + S.revisions : S.files + " " + count;
+      el.switchPane.title = inFiles ? S.revisions : visible ? S.hideFiles : S.showFiles;
+      el.switchPane.disabled = !hasSelection;
     }
+
+    function enterFiles(show) {
+      if (!compact) collapsed = !show;
+      if (compact && show) showSearch(false);
+      showFiles(show);
+      (show ? el.filesBody : el.commitsTable).focus({ preventScroll: true });
+      if (show) revealPathMatch();
+    }
+
+    function setHelp(open) {
+      el.filterHint.hidden = !open;
+      el.filterHelp.setAttribute("aria-expanded", String(open));
+    }
+
     function showSearch(show) {
-      document.body.classList.toggle("searching",show);
-      el.find.setAttribute("aria-expanded",String(show));
+      if (show) closeMenu();
+      setHelp(false);
+      if (show && compact) showFiles(false);
+      document.body.classList.toggle("searching", show);
+      for (const button of [el.find, el.compareFind]) {
+        button.setAttribute("aria-expanded", String(show));
+      }
       if (show) el.filter.focus();
     }
-    shortView?.addEventListener("change", () => {showFiles(false);showSearch(false);});
-    el.switchPane.addEventListener("click", () => {
-      showFiles(!document.body.classList.contains("show-files"));
-      (document.body.classList.contains("show-files") ? el.filesBody : el.commitsTable).focus({preventScroll:true});
+
+    // 极矮侧栏改由外层滚动。跨过断点时，旧容器的像素位置没有意义。
+    const shortFiles = window.matchMedia?.("(max-height: 185px)");
+    shortFiles?.addEventListener("change", () => {
+      if (el.files.hidden) return;
+      if (detailsPosition) {
+        el.details.scrollIntoView?.({ block: "start" });
+      } else {
+        el.filesBody.querySelector(".selected")?.scrollIntoView?.({ block: "nearest" });
+      }
     });
+
+    narrow?.addEventListener("change", () => {
+      if (sidebar || compact === narrow.matches) return;
+      const focusedFiles = el.files.contains(document.activeElement);
+      compact = narrow.matches;
+      document.body.classList.toggle("compact-layout", compact);
+      // 跨过布局断点时只替换 BASE 所在行，保留其余节点和当前选择。
+      const base = state.baseRevision;
+      if (virtualActive) {
+        drawWindow(virtual.rows, base);
+      } else {
+        const index = markerIndex(drawnEntries, base);
+        const entry = drawnEntries[index];
+        if (entry && Number(entry.revision) === base) {
+          const row = document.getElementById("rev-" + entry.revision);
+          if (compact) el.commitsBody.querySelector(".base-marker")?.remove();
+          else row.before(baseMarkerRow(base));
+          row.replaceWith(rowFor(entry, compact));
+          applyCommitSelection();
+        }
+      }
+      showSearch(document.activeElement === el.filter);
+      showFiles(focusedFiles);
+      renderCompareBar();
+    });
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(() => {
+        if (virtualActive && el.commits.clientHeight) drawWindow(virtual.rows, state.baseRevision);
+      }).observe(el.commits);
+    }
+    el.switchPane.addEventListener("click", () => enterFiles(el.files.hidden));
     el.find.addEventListener("click", () => showSearch(!document.body.classList.contains("searching")));
+    el.compareFind.addEventListener("click", () => showSearch(true));
+    el.filterHelp.addEventListener("click", () => setHelp(el.filterHint.hidden));
+    el.emptyAction.addEventListener("click", () => {
+      if (!state.sources.length) return post("addSource");
+      el.filter.value = "";
+      el.filter.dispatchEvent(new Event("input"));
+      el.commitsTable.focus({ preventScroll: true });
+    });
+
+    function fileScroller() {
+      return compact && shortFiles?.matches ? el.files : el.filesBody;
+    }
+
+    function fileViewport(scroller) {
+      const view = scroller.getBoundingClientRect();
+      const padding = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+      return { top: view.top + padding, bottom: view.bottom };
+    }
+
+    // 只锚定原本可见的选中行。用户已经滚到别处时保留手动滚动位置。
+    function filePosition() {
+      const scroller = fileScroller();
+      const position = { scroller, scroll: scroller.scrollTop };
+      const row = selectedPath && el.filesBody.querySelector(".selected");
+      if (!row || row.dataset.path !== selectedPath || el.files.hidden) return position;
+      const rect = row.getBoundingClientRect();
+      const view = fileViewport(scroller);
+      if (rect.bottom > view.top && rect.top < view.bottom) position.offset = rect.top - view.top;
+      return position;
+    }
+
+    function restoreFilePosition(position) {
+      const scroller = fileScroller();
+      if (position.scroller !== scroller) {
+        el.filesBody.querySelector(".selected")?.scrollIntoView?.({ block: "nearest" });
+        return;
+      }
+      scroller.scrollTop = position.scroll;
+      if (position.offset === undefined) return;
+      const rect = el.filesBody.querySelector(".selected")?.getBoundingClientRect();
+      if (!rect) return;
+      const view = fileViewport(scroller);
+      const offset = Math.max(0, Math.min(position.offset, view.bottom - view.top - rect.height));
+      scroller.scrollTop += rect.top - view.top - offset;
+    }
+
+    let detailsPosition;
+    function setDetails(open) {
+      if (open && fileScroller() === el.files) detailsPosition = filePosition();
+      el.details.hidden = !open;
+      el.messageButton.setAttribute("aria-expanded", String(open));
+      if (!detailsPosition) return;
+      if (open) {
+        el.details.scrollTop = 0;
+        el.details.scrollIntoView?.({ block: "start" });
+      } else {
+        restoreFilePosition(detailsPosition);
+        detailsPosition = undefined;
+      }
+    }
+    el.messageButton.addEventListener("click", () => setDetails(el.details.hidden));
+
+    function setFileShare(percent) {
+      const share = Math.min(70, Math.max(20, Math.round(percent)));
+      el.files.style.flexBasis = share + "%";
+      el.divider.setAttribute("aria-valuenow", String(share));
+    }
+    el.divider.addEventListener("keydown", event => {
+      const current = Number(el.divider.getAttribute("aria-valuenow"));
+      const sizes = { ArrowUp: current + 5, ArrowDown: current - 5, Home: 20, End: 70 };
+      if (!Object.hasOwn(sizes, event.key)) return;
+      event.preventDefault();
+      setFileShare(sizes[event.key]);
+    });
+    el.divider.addEventListener("pointerdown", event => {
+      if (event.button === 0) el.divider.setPointerCapture(event.pointerId);
+    });
+    el.divider.addEventListener("pointermove", event => {
+      if (!el.divider.hasPointerCapture(event.pointerId)) return;
+      const area = el.divider.parentElement.getBoundingClientRect();
+      if (area.height) setFileShare(100 * (area.bottom - event.clientY) / area.height);
+    });
+    el.divider.addEventListener("dblclick", () => setFileShare(40));
 
     // The selected commit and its stats are reported back to the host so it
     // can run `svn diff -c` for that revision; one token per (source,
@@ -802,26 +1018,74 @@
       return wrap;
     }
 
+    function renderTotal(attempted, counted, length, total) {
+      const partial = counted > 0 && counted < length;
+      const format = label => label.replace("{0}", counted).replace("{1}", length);
+      let description;
+      if (counted < length) {
+        const coverage = document.createElement("span");
+        coverage.id = "coverage";
+        coverage.className = "status";
+        coverage.textContent = !attempted ? S.statsPending : partial ? format(S.statsCoverage) : S.statsUnavailable;
+        el.filesTotal.appendChild(coverage);
+        description = coverage.textContent;
+      }
+      if (counted) {
+        const node = statsNode(total);
+        node.classList.add("files-total");
+        el.filesTotal.appendChild(node);
+        description = (partial ? format(S.statsScope) + " " : "") + statsDescription(total);
+      }
+      el.filesTotal.title = description;
+      el.filesTotal.setAttribute("aria-label", description);
+    }
+
+    el.jumpMatch.addEventListener("click", function () {
+      const matches = Array.from(el.filesBody.querySelectorAll(".path-match"));
+      if (!matches.length) return;
+      const current = matches.findIndex(row => row.dataset.path === selectedPath);
+      const next = matches[(current + 1) % matches.length];
+      selectPath(next.dataset.path);
+      el.filesBody.focus({ preventScroll: true });
+      next.scrollIntoView?.({ block: "nearest" });
+    });
+
     function renderFiles() {
       notifySelection();
       showFiles(document.body.classList.contains("show-files"));
       const same = el.filesBody.dataset.revision === selectedRevision && el.filesBody.dataset.key === state.activeKey;
-      const scroll = same ? el.filesBody.scrollTop : 0;
+      const position = same ? filePosition() : undefined;
       el.filesBody.dataset.revision = selectedRevision || "";
       el.filesBody.dataset.key = state.activeKey || "";
       el.filesBody.textContent = "";
       el.filesBody.removeAttribute("aria-activedescendant");
-      el.files.hidden = selectedRevision === undefined;
+      if (!same) {
+        detailsPosition = undefined;
+        setDetails(false);
+        el.details.scrollTop = 0;
+        el.files.scrollTop = el.filesBody.scrollTop = 0;
+      }
+      el.fullPath.textContent = selectedPath || "";
       el.fileCount.textContent = "";
+      el.jumpMatch.hidden = true;
+      el.jumpMatch.textContent = "";
+      el.jumpMatch.removeAttribute("aria-label");
       el.filesTotal.textContent = "";
       el.filesTotal.removeAttribute("title");
+      el.filesTotal.removeAttribute("aria-label");
 
       if (selectedRevision === undefined) {
         el.filesHeader.textContent = S.files;
         return;
       }
 
+      const selected = findEntry(selectedRevision);
       el.filesHeader.textContent = S.changedFiles.replace("{0}", selectedRevision);
+      el.messageButton.dataset.revision = "r" + selectedRevision;
+      el.messageButton.setAttribute("aria-label", S.fullMessage + ": " + el.filesHeader.textContent);
+      el.metadata.textContent = ["r" + selectedRevision, selected.author, formatDate(selected.date)].filter(Boolean).join(" · ");
+      const message = selected.message || S.blankMessage;
+      if (el.messageText.textContent !== message) el.messageText.textContent = message;
 
       const paths = state.paths[selectedRevision] || [];
       el.fileCount.textContent = String(paths.length);
@@ -835,30 +1099,10 @@
 
       const attempted = Object.prototype.hasOwnProperty.call(state.stats || {}, selectedRevision);
       const revisionStats = attempted ? state.stats[selectedRevision] : undefined;
-      if (attempted) {
-        const total = { added: 0, deleted: 0, modified: 0 };
-        let found = false;
-        paths.forEach(function (entry) {
-          const stats = revisionStats ? revisionStats[statPathKey(entry.path)] : undefined;
-          if (stats) {
-            found = true;
-            total.added += stats.added;
-            total.deleted += stats.deleted;
-            total.modified += stats.modified;
-          }
-        });
-        if (found) {
-          const totalNode = statsNode(total);
-          totalNode.className += " files-total";
-          totalNode.title = statsDescription(total);
-          el.filesTotal.appendChild(totalNode);
-        }
-      } else {
-        const pending = document.createElement("span");
-        pending.className = "stats stats-pending";
-        pending.textContent = "…";
-        el.filesTotal.appendChild(pending);
-      }
+      const total = { added: 0, deleted: 0, modified: 0 };
+      const terms = query.paths.filter(Boolean);
+      let counted = 0;
+      let matches = 0;
 
       paths.forEach(function (entry, index) {
         const row = document.createElement("div");
@@ -889,29 +1133,45 @@
         dir.textContent = parts.slice(0, -1).join("/");
         dir.title = entry.path;
 
-        const fileStats = revisionStats ? revisionStats[statPathKey(entry.path)] : undefined;
-        const stats = statsNode(attempted ? fileStats || null : undefined);
+        const matched = terms.length && highlightPath(entry.path, name, dir, terms);
+        if (matched) {
+          row.classList.add("path-match");
+          matches++;
+        }
+
+        // 差异按仓库根计算，只汇总当前修订清单中有统计的路径。
+        const key = statPathKey(entry.path);
+        const fileStats = revisionStats && Object.hasOwn(revisionStats, key) ? revisionStats[key] : undefined;
+        const stats = statsNode(fileStats);
         if (!attempted) {
           stats.className = "stats stats-pending";
           stats.textContent = "…";
         } else if (fileStats) {
+          counted++;
+          total.added += fileStats.added;
+          total.deleted += fileStats.deleted;
+          total.modified += fileStats.modified;
           stats.title = statsDescription(fileStats);
         } else {
           stats.title = S.statsUnavailable;
         }
         row.setAttribute(
           "aria-label",
-          action.title + ": " + entry.path +
-            (attempted ? ", " + (fileStats ? statsDescription(fileStats) : S.statsUnavailable) : "")
+          (matched ? S.pathMatch + ", " : "") + action.title + ": " + entry.path +
+            (attempted ? ", " + stats.title : "")
         );
 
-        row.appendChild(action);
-        row.appendChild(name);
-        row.appendChild(dir);
-        row.appendChild(stats);
+        row.append(action, name, dir, stats);
         el.filesBody.appendChild(row);
       });
-      el.filesBody.scrollTop = scroll;
+      if (matches) {
+        el.jumpMatch.textContent = S.pathMatches.replace("{0}", matches);
+        el.jumpMatch.setAttribute("aria-label", el.jumpMatch.textContent + ", " + S.jumpMatch);
+        el.jumpMatch.hidden = false;
+      }
+      renderTotal(attempted, counted, paths.length, total);
+      if (position) restoreFilePosition(position);
+      revealPathMatch();
     }
 
     /**
@@ -974,7 +1234,11 @@
       // nothing can still be widened with the button.
       const autoLoadable = show && !state.error && !state.isComplete && !el.commitsTable.hidden;
       const failed = !!state.error && !state.loading;
-      el.footer.classList.toggle("finished", state.isComplete && !failed);
+      // 平时分页跟随列表末尾。失败或加载全部时，重试和取消必须一直可见。
+      const pinned = failed || isWalkRunning();
+      const parent = pinned ? document.body : el.commits;
+      if (el.footer.parentElement !== parent) parent.appendChild(el.footer);
+      el.footer.classList.toggle("finished", state.isComplete && !failed && !state.loading);
       el.footer.hidden = !show || (!failed && state.isComplete && !state.entries.length);
       el.footer.classList.toggle("failed",failed);
       el.retry.hidden = !failed;
@@ -996,10 +1260,10 @@
       if (state.isComplete) {
         el.loadMore.hidden = true;
         el.loadAll.hidden = true;
-        el.loadMoreHint.textContent = state.entries.length ? S.allLoaded : "";
+        el.loadMoreHint.textContent = state.loading ? S.loading : state.entries.length ? S.allLoaded : "";
         return;
       }
-      el.loadMore.hidden = false;
+      el.loadMore.hidden = isWalkRunning();
       el.loadMore.disabled = state.loading;
       el.loadMore.textContent = state.loading ? S.loadingMore : S.loadMore;
 
@@ -1037,13 +1301,39 @@
     function closeMenu() {
       if (el.menu.contains(document.activeElement) && menuAnchor) menuAnchor.focus({preventScroll:true});
       menuAnchor = undefined;
+      el.more.setAttribute("aria-expanded", "false");
       el.menu.className = "menu";
+      el.menu.removeAttribute("aria-label");
       el.menu.textContent = "";
     }
 
-    function openMenu(x, y, items) {
+    window.addEventListener("resize", () => {
+      if (el.menu.classList.contains("open")) closeMenu();
+      revealPathMatch();
+    });
+
+    function openMenu(x, y, items, target) {
       menuAnchor = document.activeElement;
       el.menu.textContent = "";
+      let label = S.more;
+      if (target) {
+        const heading = document.createElement("div");
+        heading.className = "menu-object";
+        heading.setAttribute("role", "presentation");
+        const revision = document.createElement("strong");
+        revision.textContent = "r" + target.revision;
+        heading.appendChild(revision);
+        label = S.revisionActions.replace("{0}", target.revision);
+        if (target.path) {
+          const file = document.createElement("span");
+          file.textContent = target.path.split("/").slice(-2).join("/");
+          heading.appendChild(file);
+          heading.title = target.path;
+          label += ": " + target.path;
+        }
+        el.menu.appendChild(heading);
+      }
+      el.menu.setAttribute("aria-label", label);
       items.forEach(function (spec) {
         if (spec === "-") {
           const sep = document.createElement("div");
@@ -1064,13 +1354,47 @@
       });
 
       el.menu.classList.add("open");
-      // Keep the menu inside the viewport.
+      el.menu.scrollTop = 0;
+      // 先选能完整容纳菜单的一侧；两侧都不足时贴近视口边缘。
+      function position(point, size, limit) {
+        const last = limit - size - 4;
+        const start = point > last && point >= size + 4 ? point - size : point;
+        return Math.max(4, Math.min(start, last)) + "px";
+      }
       const rect = el.menu.getBoundingClientRect();
-      el.menu.style.left = Math.max(4,Math.min(x, window.innerWidth - rect.width - 4)) + "px";
-      el.menu.style.top = Math.max(4,Math.min(y, window.innerHeight - rect.height - 4)) + "px";
-      el.menu.querySelector("button").focus();
+      el.menu.style.left = position(x, rect.width, window.innerWidth);
+      el.menu.style.top = position(y, rect.height, window.innerHeight);
+      el.menu.querySelector("button").focus({ preventScroll: true });
     }
 
+    el.more.addEventListener("click", () => {
+      if (el.menu.classList.contains("open")) return closeMenu();
+      const rect = el.more.getBoundingClientRect();
+      const items = [];
+      if (!sidebar) {
+        items.push({ label: S.addSource, run: () => el.addSource.click() });
+        if (!el.refresh.disabled) items.push({ label: S.refresh, run: () => el.refresh.click() });
+      }
+      if (!el.removeSource.disabled) items.push({ label: S.removeSource, run: () => el.removeSource.click() });
+      if (items.length) items.push("-");
+      for (const th of el.commitsTable.querySelectorAll("th[data-sort]")) {
+        const active = sort.column === th.dataset.sort;
+        const direction = active ? " · " + (sort.ascending ? S.ascending : S.descending) : "";
+        items.push({ label: S[th.dataset.sort] + direction, run: () => th.click() });
+      }
+      el.more.setAttribute("aria-expanded", "true");
+      openMenu(rect.right, rect.bottom, items);
+    });
+
+    // 独立菜单键释放时，原生事件会落到刚获得焦点的菜单项上。
+    el.menu.addEventListener("contextmenu", event => event.preventDefault());
+    // 只在指针移动时同步焦点，键盘导航不会被停留在原处的鼠标抢回。
+    el.menu.addEventListener("pointermove", event => {
+      const item = event.target.closest("button.item");
+      if (item && item !== document.activeElement && event.pointerType !== "touch") {
+        item.focus({ preventScroll: true });
+      }
+    });
     el.menu.addEventListener("keydown", function(event) {
       if (event.key === "Tab") {closeMenu(); return;}
       if (!["ArrowUp","ArrowDown","Home","End"].includes(event.key)) return;
@@ -1137,6 +1461,8 @@
      */
     function renderCompareBar() {
       const active = compareFrom !== undefined;
+      document.body.classList.toggle("comparing", active);
+      el.compare.hidden = active;
       el.compareBar.hidden = !active;
       if (!active) {
         return;
@@ -1144,10 +1470,25 @@
       const visible = visibleEntries().some(function (row) {
         return row.revision === compareFrom;
       });
-      el.compareBarLabel.textContent =
-        S.compareFromLabel.replace("{0}", compareFrom) +
-        (visible ? "" : " — " + S.compareAnchorFiltered);
+      const [before, after] = (compact ? S.compareShort : S.compareFromLabel).split("{0}");
+      const revision = document.createElement("strong");
+      revision.textContent = compareFrom;
+      el.compareBarLabel.replaceChildren(before, revision, after || "");
+      if (!visible) {
+        const hint = document.createElement("span");
+        hint.textContent = " · " + (compact ? S.hidden : S.compareAnchorFiltered);
+        el.compareBarLabel.appendChild(hint);
+      }
+      el.compareBarLabel.title = el.compareBarLabel.textContent;
     }
+
+    el.compare.addEventListener("click", () => {
+      if (selectedRevision === undefined) return;
+      showSearch(false);
+      showFiles(false);
+      toggleCompareFrom(selectedRevision);
+      el.commitsTable.focus({ preventScroll: true });
+    });
 
     el.compareBarClear.addEventListener("click", function () {
       compareFrom = undefined;
@@ -1176,53 +1517,66 @@
       return { from: String(b), to: String(a) };
     }
 
+    // 只横向滚动被裁剪的字段，保留完整路径、行高和清单的纵向位置。
+    function revealPathMatch() {
+      if (el.files.hidden || !selectedPath || el.jumpMatch.hidden) return;
+      const row = el.filesBody.querySelector(".selected.path-match");
+      if (!row) return;
+      for (const field of row.querySelectorAll(".name, .dir")) {
+        const mark = field.querySelector(".found");
+        if (!mark || field.scrollWidth <= field.clientWidth) continue;
+        const view = field.getBoundingClientRect();
+        const hit = mark.getBoundingClientRect();
+        if (hit.left < view.left || hit.right > view.right) {
+          field.scrollLeft += hit.left - view.left - Math.max(0, (view.width - hit.width) / 2);
+        }
+      }
+    }
+
     function selectPath(path) {
       selectedPath = path;
+      el.fullPath.textContent = path;
       applyFileSelection();
+      revealPathMatch();
     }
 
     function applyCommitSelection() {
       const rows = el.commitsBody.querySelectorAll("tr[data-revision]");
-      Array.prototype.forEach.call(rows, function (tr) {
+      let activeId;
+      rows.forEach(tr => {
         const selected = tr.dataset.revision === selectedRevision;
         const anchor = tr.dataset.revision === compareFrom;
         tr.classList.toggle("selected", selected);
-        tr.classList.toggle("compare-from", anchor);
         tr.setAttribute("aria-selected", String(selected));
+        if (selected) activeId = tr.id;
+        if (anchor === tr.classList.contains("compare-from")) return;
+        tr.classList.toggle("compare-from", anchor);
+        const cell = tr.querySelector(".cell-revision");
         if (anchor) {
-          tr.setAttribute("aria-describedby", "status");
+          tr.setAttribute("aria-describedby", "compareBarLabel");
+          const marker = document.createElement("span");
+          marker.className = "compare-marker";
+          marker.setAttribute("aria-hidden", "true");
+          marker.textContent = " ⇄";
+          cell.appendChild(marker);
+          cell.title = S.compareAnchor;
         } else {
           tr.removeAttribute("aria-describedby");
+          cell.querySelector(".compare-marker")?.remove();
+          cell.removeAttribute("title");
         }
-        if(selected) el.commitsTable.setAttribute("aria-activedescendant", tr.id);
       });
-      applyCompareMarkers();
-    }
-
-    /**
-     * Reflect the comparison anchor on the revision cell's title.
-     *
-     * The anchor marker is text in the cell, not an extra element: rows are
-     * appended incrementally, so the anchor has to be applied to rows that
-     * already exist without rebuilding them.
-     */
-    function applyCompareMarkers() {
-      const rows = el.commitsBody.querySelectorAll("tr[data-revision]");
-      Array.prototype.forEach.call(rows, function (tr) {
-        const cell = tr.querySelector(".cell-revision");
-        if (!cell) return;
-        const label = "r" + tr.dataset.revision;
-        const anchored = tr.dataset.revision === compareFrom;
-        cell.textContent = anchored ? label + " ⇄" : label;
-        if (anchored) cell.title = S.compareAnchor;
-        else cell.removeAttribute("title");
-      });
+      if (activeId) el.commitsTable.setAttribute("aria-activedescendant", activeId);
+      else el.commitsTable.removeAttribute("aria-activedescendant");
     }
 
     function applyFileSelection() {
       const rows = el.filesBody.querySelectorAll(".file-row");
       Array.prototype.forEach.call(rows, function (row) {
         const selected = row.dataset.path === selectedPath;
+        if (!selected && row.classList.contains("selected")) {
+          for (const field of row.querySelectorAll(".name, .dir")) field.scrollLeft = 0;
+        }
         row.classList.toggle("selected", selected);
         row.setAttribute("aria-selected",String(selected));
         if(selected) el.filesBody.setAttribute("aria-activedescendant",row.id);
@@ -1250,10 +1604,19 @@
       });
     }
 
+    let pendingSource;
     el.source.addEventListener("change", function () {
-      selectedRevision = undefined;
-      selectedPath = undefined;
-      post("selectSource", { key: el.source.value });
+      pendingSource = el.source.value;
+      closeMenu();
+      selectedRevision = selectedPath = compareFrom = requestedSelection = undefined;
+      loadingAll = false;
+      // 保留筛选条件和来源列表，不让输入、排序或虚拟滚动重新挂载旧数据。
+      state = {
+        sources: state.sources, activeKey: pendingSource, entries: [], paths: {}, stats: {},
+        loading: true, isComplete: true
+      };
+      render();
+      post("selectSource", { key: pendingSource });
     });
 
     el.refresh.addEventListener("click", function () {
@@ -1276,6 +1639,7 @@
     el.filter.addEventListener("input", function () {
       showFiles(false);
       filterText = el.filter.value;
+      query = parseQuery(filterText);
       renderCommits();
       renderFiles();
       // The footer follows the list: hiding every row takes the sentinel with
@@ -1381,41 +1745,43 @@
       renderCommits();
     });
 
+    // 鼠标和键盘共用入口；比较时只能选择另一端，不能同时打开单文件差异。
+    function activateRevision(revision) {
+      const entry = findEntry(revision);
+      if (!entry) return;
+      if (revision !== selectedRevision) selectRevision(revision);
+      if (compareFrom !== undefined) {
+        if (compareFrom !== revision) runCompare(compareFrom, revision);
+        return;
+      }
+      const paths = state.paths[revision] || [];
+      if (paths.length === 1) runAction("openDiff", commandFor(entry, paths[0]));
+      else enterFiles(true);
+    }
+
+    let comparedOnClick = false;
     el.commitsBody.addEventListener("click", function (event) {
       const tr = event.target.closest("tr");
       if (!tr || !tr.dataset.revision) {
         return;
       }
       el.commitsTable.focus({preventScroll:true});
-      // Ctrl/Cmd marks the row as one end of a comparison; a plain click on
-      // another row then diffs the pair, and a plain click anywhere else just
-      // selects.
+      if (event.detail < 2) comparedOnClick = false;
+      if (event.detail > 1) return;
       if (event.ctrlKey || event.metaKey) {
         toggleCompareFrom(tr.dataset.revision);
-        return;
-      }
-      if (compareFrom !== undefined && compareFrom !== tr.dataset.revision) {
+      } else if (compareFrom !== undefined) {
+        comparedOnClick = true;
+        activateRevision(tr.dataset.revision);
+      } else {
         selectRevision(tr.dataset.revision);
-        runCompare(compareFrom, tr.dataset.revision);
-        return;
       }
-      selectRevision(tr.dataset.revision);
     });
 
     el.commitsBody.addEventListener("dblclick", function (event) {
-      const tr = event.target.closest("tr");
-      if (!tr || !tr.dataset.revision) {
-        return;
-      }
-      const entry = findEntry(tr.dataset.revision);
-      const paths = state.paths[tr.dataset.revision] || [];
-      // A commit with exactly one changed file opens that file's diff, which
-      // is what a double click on a log row is expected to do. Anything else
-      // just pins the row and its file list.
-      if (entry && paths.length === 1) {
-        selectRevision(entry.revision);
-        runAction("openDiff", commandFor(entry, paths[0]));
-      }
+      const tr = event.target.closest("tr[data-revision]");
+      if (!tr || comparedOnClick || event.ctrlKey || event.metaKey) return;
+      activateRevision(tr.dataset.revision);
     });
 
     el.commitsBody.addEventListener("contextmenu", function (event) {
@@ -1457,7 +1823,7 @@
         menu.push(
           "-",
           {
-            label: S.comparePickFrom,
+            label: compareFrom === entry.revision ? S.compareClear : S.compare,
             run: function () {
               toggleCompareFrom(entry.revision);
             }
@@ -1478,8 +1844,8 @@
         );
       }
 
-      selectRevision(entry.revision);
-      openMenu(event.clientX, event.clientY, menu);
+      if (entry.revision !== selectedRevision) selectRevision(entry.revision);
+      openMenu(event.clientX, event.clientY, menu, commandFor(entry));
     });
 
     el.filesBody.addEventListener("click", function (event) {
@@ -1559,24 +1925,43 @@
             runAction("revertPathTo", commandFor(entry, pathEntry));
           }
         }
-      ]);
+      ], commandFor(entry, pathEntry));
     });
 
     document.addEventListener("click", function (event) {
-      if (!el.menu.contains(event.target)) {
+      if (!el.filterHelp.contains(event.target) && !el.filterHint.contains(event.target)) setHelp(false);
+      if (!el.menu.contains(event.target) && !el.more.contains(event.target)) {
         closeMenu();
       }
     });
 
     el.commitsTable.querySelector("thead").addEventListener("keydown", event => {
-      event.stopPropagation();
+      if (event.key !== "Escape" && !event.ctrlKey && !event.metaKey) event.stopPropagation();
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         event.target.click();
       }
     });
 
+    function openRowMenu(row) {
+      const rect = row.getBoundingClientRect();
+      // VS Code 根据 defaultPrevented 判断是否还要弹出宿主菜单。
+      row.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: rect.left + 12,
+        clientY: rect.bottom
+      }));
+    }
+
     function navigate(event, files) {
+      if (event.isComposing || event.target.closest("button")) return;
+      const menuKey = event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+      if (event.key === "Enter" && !files && selectedRevision !== undefined) {
+        event.preventDefault();
+        if (!event.repeat) activateRevision(selectedRevision);
+        return;
+      }
       // Virtualized mode: the DOM only holds the visible window, so keyboard
       // navigation walks the data model, then scrolls the target row into
       // the mounted window before dispatching pointer-equivalent events.
@@ -1591,12 +1976,13 @@
         else if (event.key === "ArrowUp") index = Math.max(0, index - 1);
         else if (event.key === "Home") index = 0;
         else if (event.key === "End") index = dataRows.length - 1;
-        else if (event.key !== "Enter" && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        else if (!menuKey) return;
         event.preventDefault();
-        selectRevision(dataRows[index].revision);
+        // 菜单由行的 contextmenu 统一处理，避免重建当前修订的文件清单。
+        if (!menuKey) selectRevision(dataRows[index].revision);
 
         const rowH = virtual.rowHeight;
-        const mi = markerIndex(dataRows, state.baseRevision);
+        const { marker: mi } = baseLayout(dataRows, state.baseRevision);
         const top =
           index * rowH +
           (mi !== -1 && index >= mi ? virtual.markerHeight : 0);
@@ -1611,16 +1997,7 @@
         );
         if (!tr) return;
         tr.scrollIntoView?.({ block: "nearest" });
-        if (event.key === "Enter") {
-          tr.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
-          if ((state.paths[selectedRevision] || []).length > 1) {
-            showFiles(true);
-            el.filesBody.focus();
-          }
-        } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-          const rect = tr.getBoundingClientRect();
-          tr.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: rect.left + 12, clientY: rect.bottom }));
-        }
+        if (menuKey) openRowMenu(tr);
         return;
       }
       const rows = Array.from(files ? el.filesBody.querySelectorAll(".file-row") : el.commitsBody.querySelectorAll("tr[data-revision]"));
@@ -1634,15 +2011,10 @@
       else if (event.key === "Enter" && current >= 0) {
         event.preventDefault();
         rows[current].dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));
-        if (!files && (state.paths[selectedRevision] || []).length > 1) {
-          showFiles(true);
-          el.filesBody.focus();
-        }
         return;
-      } else if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && current >= 0) {
+      } else if (menuKey && current >= 0) {
         event.preventDefault();
-        const rect = rows[current].getBoundingClientRect();
-        rows[current].dispatchEvent(new MouseEvent("contextmenu", {bubbles:true, clientX:rect.left+12, clientY:rect.bottom}));
+        openRowMenu(rows[current]);
         return;
       } else return;
       event.preventDefault();
@@ -1660,6 +2032,10 @@
       const message = event.data;
       switch (message.command) {
         case "state":
+          // 切源途中可能收到旧源排队的统计结果。目标已移除时接受宿主的回退选择。
+          if (pendingSource !== undefined && message.state.activeKey !== pendingSource &&
+              message.state.sources.some(source => source.key === pendingSource)) return;
+          pendingSource = undefined;
           if (state.activeKey !== message.state.activeKey) {
             closeMenu();
             showFiles(false);
@@ -1691,17 +2067,21 @@
     });
 
     window.addEventListener("keydown", function (event) {
+      if (event.isComposing) return;
       if (event.key === "Escape") {
         // Layered exit: menu first, then the temporary panes, then compare
         // mode — one press peels one layer, never several at once.
         if (el.menu.classList.contains("open")) closeMenu();
-        else if (document.body.classList.contains("show-files")) {showFiles(false);el.commitsTable.focus();}
-        else if (document.body.classList.contains("searching")) {showSearch(false);el.find.focus();}
-        else if (compareFrom !== undefined) {
-          compareFrom = undefined;
-          applyCommitSelection();
-          renderCompareBar();
-        }
+        else if (!el.filterHint.hidden) { setHelp(false); el.filterHelp.focus(); }
+        else if (!el.details.hidden && !el.files.hidden) { setDetails(false); el.messageButton.focus(); }
+        else if (document.body.classList.contains("show-files")) enterFiles(false);
+        else if (document.body.classList.contains("searching") || document.activeElement === el.filter) {
+          showSearch(false);
+          if (!el.commitsTable.hidden) el.commitsTable.focus({ preventScroll: true });
+          else el.emptyAction.focus({ preventScroll: true });
+        } else if (compareFrom !== undefined) el.compareBarClear.click();
+        else return;
+        event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f" && !el.filter.disabled) {
         event.preventDefault();
         showSearch(true);

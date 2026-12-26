@@ -15,8 +15,13 @@ import {
 suite("Log table script (jsdom)", () => {
   const strings = getLogTableStrings();
 
-  function boot(entries: Array<Record<string, unknown>>) {
+  function boot(
+    entries: Array<Record<string, unknown>>,
+    baseRevision?: number,
+    sidebar = false
+  ) {
     const html = renderLogTableHtml({
+      sidebar,
       nonce: "nonce123",
       styleUri: "vscode-resource:/log-table.css",
       cspSource: "vscode-resource:",
@@ -37,20 +42,15 @@ suite("Log table script (jsdom)", () => {
     };
     (window.Element.prototype as any).scrollIntoView = () => undefined;
 
-    const { readFileSync } = require("fs");
-    const { join } = require("path");
-    const scriptText = readFileSync(
-      join(__dirname, "..", "..", "media", "log-table.js"),
-      "utf8"
-    ).replace("__SVN_LOG_TABLE_STRINGS__", JSON.stringify(strings));
-    window.eval(scriptText);
+    // 与实际面板一致，执行包含共享路径高亮逻辑的完整内联脚本。
+    window.eval(window.document.querySelector("script")!.textContent!);
 
     const state = {
       sources: [{ key: "wc", label: "working copy" }],
       activeKey: "wc",
       entries,
       paths: {},
-      baseRevision: undefined,
+      baseRevision,
       isComplete: true,
       loading: false,
       error: undefined
@@ -162,60 +162,29 @@ suite("Log table script (jsdom)", () => {
     );
   });
 
-  test("virtualized spacer heights include the BASE marker", () => {
+  test("虚拟滚动只为独立的 BASE 分隔行预留高度", () => {
     const entries = Array.from({ length: 2000 }, (_, i) => entry(2000 - i));
-    const html = renderLogTableHtml({
-      nonce: "nonce123",
-      styleUri: "vscode-resource:/log-table.css",
-      cspSource: "vscode-resource:",
-      strings
-    });
-    const dom = new JSDOM(html, { runScripts: "outside-only" });
-    const { window } = dom;
-    (window as any).acquireVsCodeApi = () => ({
-      postMessage: () => undefined,
-      getState: () => undefined,
-      setState: () => undefined
-    });
-    (window as any).requestAnimationFrame = (cb: () => void) => {
-      cb();
-      return 1;
-    };
-    (window.Element.prototype as any).scrollIntoView = () => undefined;
-    const { readFileSync } = require("fs");
-    const { join } = require("path");
-    const scriptText = readFileSync(
-      join(__dirname, "..", "..", "media", "log-table.js"),
-      "utf8"
-    ).replace("__SVN_LOG_TABLE_STRINGS__", JSON.stringify(strings));
-    window.eval(scriptText);
-    window.dispatchEvent(
-      new window.MessageEvent("message", {
-        data: {
-          command: "state",
-          state: {
-            sources: [{ key: "wc", label: "working copy" }],
-            activeKey: "wc",
-            entries,
-            paths: {},
-            baseRevision: 1000,
-            isComplete: true,
-            loading: false,
-            error: undefined
-          }
-        }
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      } as any)
-    );
-    const document = window.document;
-    const spacers = document.querySelectorAll("#commitsBody tr.vspace");
-    assert.ok(spacers.length >= 1, "expected a bottom spacer");
-    const bottom = spacers[spacers.length - 1].querySelector(
-      "td"
-    ) as HTMLElement;
-    const height = parseFloat(bottom.style.height);
-    // 2000 rows, window mounts 46 rows (400/26 + 30); the BASE marker sits
-    // below the window and is included in the bottom spacer.
-    assert.strictEqual(height, (2000 - 46) * 26 + 24);
+    for (const sidebar of [false, true]) {
+      const { document, window } = boot(entries, 1000, sidebar);
+      const bottom = document.querySelector<HTMLElement>(
+        "#commitsBody tr.vspace:last-child td"
+      )!;
+      // 窗口先挂载 46 行，r1000 落在下方占位区内。
+      const extra = sidebar ? 0 : 24;
+      assert.strictEqual(
+        parseFloat(bottom.style.height),
+        (2000 - 46) * 26 + extra
+      );
+      const list = document.getElementById("commits")!;
+      list.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "End", bubbles: true })
+      );
+      assert.equal(list.scrollTop, 1999 * 26 + extra - 200);
+      assert.equal(
+        document.querySelector("tr.selected")?.getAttribute("data-revision"),
+        "1"
+      );
+      window.close();
+    }
   });
 });

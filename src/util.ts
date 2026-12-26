@@ -177,7 +177,8 @@ export function unwrap<T>(maybeT?: T): T {
 
 export function fixPegRevision(file: string) {
   // Fix Peg Revision Algorithm (http://svnbook.red-bean.com/en/1.8/svn.advanced.pegrevs.html)
-  if (/@/.test(file)) {
+  // SVN 1.9 会先把 URL 中的 %40 还原成 @，再解析 peg revision。
+  if (file.includes("@") || (file.includes("://") && file.includes("%40"))) {
     file += "@";
   }
 

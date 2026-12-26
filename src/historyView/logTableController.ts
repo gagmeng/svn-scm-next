@@ -113,6 +113,8 @@ export class LogTableController implements Disposable {
     /** Delay before counting a selected row's lines; 0 loads immediately. */
     private readonly statsDebounceMs = 150
   ) {
+    // 补接视图创建前的“查看此路径日志”请求。已有视图仍各自维护选择。
+    this.activeKey = provider.activeSource;
     this.disposables.push(
       provider.onDidChangeLogData(key => this.onLogDataChanged(key)),
       // A user action explicitly targeted a source (added it, or asked for
@@ -162,7 +164,9 @@ export class LogTableController implements Disposable {
           this.select(message.key);
           return this.ensureEntries();
         }
-        return;
+        // 切换前若目标刚好被移除，立即告诉等待中的视图当前可用的源。
+        this.pickActiveSource();
+        return this.postState();
       case "loadMore":
       case "loadAll":
       case "refreshSource":
@@ -196,17 +200,24 @@ export class LogTableController implements Disposable {
   /**
    * Count the selected revision's changed lines, debounced so holding an
    * arrow key through the history does not fire a `svn diff` per row.
-   * A cached revision needs no request: its statistics were already part of
-   * the last posted state.
    */
   private async requestStats(revision: string): Promise<void> {
     const key = this.activeKey;
-    if (key === undefined || this.provider.hasRevisionStats?.(key, revision)) {
-      return;
-    }
+    if (key === undefined) return;
     if (this.statsTimer !== undefined) {
       clearTimeout(this.statsTimer);
       this.statsTimer = undefined;
+      this.pendingStats = undefined;
+    }
+    if (this.provider.hasRevisionStats?.(key, revision)) {
+      // 侧栏与编辑器共享缓存，各自的上次快照却可能早于另一视图的统计。
+      if (
+        this.lastState?.activeKey !== key ||
+        !Object.prototype.hasOwnProperty.call(this.lastState.stats, revision)
+      ) {
+        this.postState();
+      }
+      return;
     }
     if (this.statsDebounceMs <= 0) {
       return this.loadStats(key, revision);

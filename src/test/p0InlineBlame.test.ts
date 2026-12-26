@@ -553,14 +553,24 @@ suite("P0 inline blame against a working copy", () => {
     }
   });
 
-  test("dispose hides the status bar item and disposes the decoration type", async function () {
+  test("释放行内 Blame 后，迟到的提交说明不再创建装饰或重新显示状态栏", async function () {
     this.timeout(40000);
-    await startProvider();
+    const log = repository.logRevisions;
+    let finish!: () => void;
+    const pending = new Promise<never[]>(resolve => {
+      finish = () => resolve([]);
+    });
+    let requested = false;
+    repository.logRevisions = () => {
+      requested = true;
+      return pending;
+    };
     try {
+      await startProvider();
       const line0Text = `${expectedLine0.author} • r${expectedLine0.revision}`;
       await waitFor(
         "line 0 inline blame before dispose",
-        () => latestDecorationText() === line0Text
+        () => requested && latestDecorationText() === line0Text
       );
       const record = statusBar();
       assert.strictEqual(record.shown, true);
@@ -568,7 +578,14 @@ suite("P0 inline blame against a working copy", () => {
       provider = undefined;
       assert.strictEqual(record.shown, false);
       assert.strictEqual(record.disposed, true);
+      const count = decorationCalls.length;
+      finish();
+      await pending;
+      assert.strictEqual(record.shown, false);
+      assert.strictEqual(decorationCalls.length, count);
     } finally {
+      repository.logRevisions = log;
+      finish();
       await stopProvider();
     }
   });

@@ -4,7 +4,7 @@
 
 ## Documentation
 
-- **[用户使用指南 / User Guide (Chinese)](docs/%E7%94%A8%E6%88%B7%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md)** — a full illustrated walkthrough of every SVN-Next feature (2.28.0), with 161 screenshots captured from a real VS Code 1.120.0 host and a local SVN repository. Covers the SCM panel, staging area, changelists, branches & merges, checkout, patches, log table, incoming changes, blame, locks, property editing, conflict handling, AI features, settings export/import, and known limitations.
+- **[用户使用指南 / User Guide (Chinese)](docs/%E7%94%A8%E6%88%B7%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md)** — an illustrated walkthrough of the current source, with screenshots from a real VS Code 1.120.0 host and a local SVN repository. The guide matches the published 2.29.0 release and keeps 2.28.0 screenshots for before/after comparison. Covers the SCM panel, staging area, changelists, branches & merges, checkout, patches, log table, incoming changes, blame, locks, property editing, conflict handling, AI features, settings export/import, and known limitations.
 
 ## What's Different
 
@@ -62,7 +62,7 @@ Full Chinese (zh-cn) translation support for all settings and commands. VSCode w
 
 ### 4. AI Commit Message Generation
 
-Generate commit messages using AI (GitHub Copilot or other VS Code Language Model providers). Click the ✨ button in the SCM title bar or run `SVN: Generate Commit Message (AI)` from the command palette.
+Generate commit messages using AI (GitHub Copilot or other VS Code Language Model providers). With AI enabled, open the SCM **More Actions** menu or run `SVN: Generate Commit Message (AI)` from the command palette.
 
 **Settings:**
 
@@ -92,7 +92,8 @@ A Git-like staging workflow for SVN. Stage specific files before committing inst
 
 **Behavior:**
 
-- Commit uses staged files directly (no popup)
+- **Commit Staged Changes** (Ctrl+Enter / Cmd+Enter) commits only the current working copy’s staged changes and required SVN paths. An empty staging area never falls back to all changes. If a template fills an empty message, review the proposed message and paths first.
+- **Commit Selected…** works on the selection, not the staging area. Review the grouped paths, preview a read-only diff, or choose a previous message without overwriting an existing draft. The list is for review, not selection.
 - Staged files persist across VS Code sessions via workspace state
 
 ### 6. File Decoration & Status Badges
@@ -107,8 +108,10 @@ Colored status letters in the SCM view and explorer/editor tabs, consistent with
 Remote changes are shown in a dedicated **Incoming Changes** tree view under the SCM sidebar (instead of an SCM resource group), with:
 
 - **Tree/List toggle** — Switch between folder tree and flat list view (`svn.incomingChanges.treeView`)
-- **Pull individual files** — Update selected incoming changes without a full `svn update`
-- **Refresh** — Manually refresh incoming changes
+- **Update selected** — Update just the selected paths, including new files and their required parents. Selecting a directory property change does not pull other files or externals. Choose **Open Changes with HEAD** to review the property diff.
+- **Switching branches** — Results from the previous branch are cleared. If automatic checks are off, refresh to see changes for the new branch.
+- **Scope** — With multiple working copies, paths are grouped by working copy. The status bar counts changed paths, not revisions. Clicking it updates the entire current working copy.
+- **Refresh** — Check even when automatic polling is disabled. A failed scan marks the previous result as stale and offers a retry.
 
 ### 8. Shelve / Unshelve (SVN 1.10+)
 
@@ -159,15 +162,15 @@ Workspaces with multiple SVN checkouts can now be updated or committed in one st
 **Commands:**
 
 - `SVN: Update All Repositories` — Run `svn update` on every open repository
-- `SVN: Commit All Staged Changes` — Commit staged files across all repositories with a single message
+- `SVN: Commit All Staged Changes` — Review staged paths grouped by working copy and supply one message. Each working copy commits separately; check the committed, skipped and failed results before retrying.
 
 ### 13. Operation Queue Visibility
 
 The status bar shows the name of the currently running operation (e.g., `Commit`, `Update`, `Status`) instead of a generic spinner.
 
-### 14. Changelist Drag & Drop
+### 14. Assign files to a changelist
 
-Drag files from the **Changes** group and drop them onto a **Changelist** group to assign them. Uses VS Code's proposed drag-and-drop API; silently disabled on hosts without support.
+Select files in **Changes**, right-click and choose **SVN: Set changelist** (`svn.changelist`). Pick an existing changelist or create one. VS Code's SCM resource groups do not support dropping files onto a changelist.
 
 ### 15. Settings Export / Import
 
@@ -218,8 +221,10 @@ Edit versioned properties directly instead of hand-running `svn propset`.
 
 **Commands:**
 
-- `SVN: Edit svn:ignore…` — Multi-pick patterns to remove, add new ones; empty list deletes the property
-- `SVN: Edit svn:externals…` — Same workflow for externals (`local-path URL` entries)
+- `SVN: Edit svn:ignore…` — Add a pattern or choose **Remove entries…** and check only the entries to remove. Removing all patterns deletes the property when saved.
+- `SVN: Edit svn:externals…` — Entries sharing a revision or URL remain independent. New entries use `[-r REV] URL[@PEG] local-path`.
+
+Both editors prompt for the first entry when the property is empty. Review the added, removed and retained counts before choosing **Save**. Cancelling discards the draft. If another tool changed the property while you were editing, saving stops instead of overwriting its changes. Reopen the editor to review the latest entries.
 
 ### 21. Inline Blame (Current Line)
 
@@ -231,7 +236,7 @@ GitLens-style blame at the end of the line the cursor is on, inside ordinary fil
 
 ### 22. Patch Preview (dry-run)
 
-`SVN: Apply Patch…` now previews first: a `--dry-run` reports exactly which files the patch would touch and which would conflict — without modifying the working copy — then a confirmation dialog applies it. Cancelling either the preview or the apply kills the `svn` process.
+`SVN: Apply Patch…` runs `--dry-run` before asking for confirmation. Preview and apply use the same snapshot, even if the original patch is regenerated. Cancel and reopen to use a newer patch. If the working copy changes and SVN skips paths or reports conflicts, check the reported paths before retrying: other changes may already have been applied.
 
 ### 23. File Properties (needs-lock / eol-style / keywords)
 
@@ -252,7 +257,11 @@ Two more uses of the configured language model (see `svn.ai.*`):
 - `SVN: Generate Changelog (AI)` — pick a revision range (`100:200`), a date range, or the latest 50 commits; the log is condensed into a Markdown changelog draft opened in an editor.
 - `SVN: Explain Conflict (AI)` — with a conflicted file open, the `.mine`/base/`.rN` artifacts svn left behind are analyzed: what each side changed, whether the changes overlap, and a concrete merge strategy.
 
-### 27. Log Table: Virtualized Rendering, Line Statistics & Blame Jump
+### 27. Log Table: Revision Comparison, Line Statistics & Blame
+
+- The sidebar shows two-line revision summaries. Open **Files** for details and press Esc to return. In a wide editor, drag the divider or use its arrow keys to resize the file pane.
+- **Compare from here** or Ctrl/Cmd-click sets a comparison anchor. Click a second revision or select it with the arrow keys and press Enter. Diffs always run from older to newer.
+- Filtering (`author:`, `path:`, `date:`) searches loaded revisions only. The anchor remains visible if filtered out. In the sidebar, press Esc to collapse the search without losing the filter. Hover over the search button for the query and match count. Load more manually, cancel a full load, or retry an interrupted request.
 
 - Histories beyond ~1500 loaded revisions render as a window around the scroll position (spacer rows preserve scrollbar geometry) instead of mounting every row — scrolling a fully-loaded large history no longer stalls the webview. Keyboard navigation walks the data model and works across the whole list.
 - Selecting a commit lists each changed file's line changes on the right (`+added −deleted ~modified`), with the commit total beside the file count. Counts come from `svn diff -c REV` against the repository root, are cached per revision, and show `—` for binary or property-only changes.
@@ -262,14 +271,17 @@ Two more uses of the configured language model (see `svn.ai.*`):
 
 `preMerge`/`postMerge`, `preSwitch`/`postSwitch` and `prePatch`/`postPatch` join the existing hook points, with the same semantics: pre hooks gate the operation, post-hook failures surface as warnings only. A `--dry-run` patch preview does not fire hooks (nothing is modified).
 
-### 29. Explorer Context Menu: Update / Commit / Diff with BASE / Create Patch
+### 29. Explorer Context Menu
 
 Right-click any file or folder in the VS Code Explorer (single or multi-select) for SVN actions that used to require the SCM view:
 
 - **Update** — runs `svn update` only on the selected paths (unversioned/ignored entries are skipped, a file plus its parent folder are de-duplicated).
-- **Commit…** — commits the selected paths only, including both ends of uncommitted moves/renames and newly added parent folders; untracked targets are reported, and an empty selection shows no empty commit dialog.
+- **Commit Selected…** — commits the selected paths only, including both ends of uncommitted moves/renames and newly added parent folders; untracked targets are reported, and an empty selection shows no empty commit dialog.
 - **Diff with BASE** — compares the selection against BASE; missing files/folders are diffed as deletions against the empty side, moved/replaced entries are handled too.
-- **Create Patch…** — writes the `svn diff` of the selected paths (including deletions) to a `.patch`/`.diff` file.
+- **Show Path Log** — opens the history of the selected file or folder.
+- **SVN More Actions → Create Patch…** — writes the `svn diff` of the selected paths (including deletions) to a `.patch`/`.diff` file.
+
+**SVN More Actions** also contains rename, changelist, property and lock actions. For **Revert Local Changes…**, choose a depth for folders, then confirm the working copies and paths. **Undo this revision** applies a reverse change locally; it does not erase repository history.
 
 ### 30. Blame Hover & Revision Changes
 
@@ -392,7 +404,7 @@ Here are all of the extension settings with their default values. To change any 
   // Whether auto refreshing is enabled
   "svn.autorefresh": true,
 
-  // Select all files when commit changes
+  // Preselect all files in the legacy commit picker. This does not change the scope of Commit Staged Changes or Commit Selected.
   "svn.commit.changes.selectedAll": true,
 
   // Check empty message before commit
@@ -500,7 +512,7 @@ Here are all of the extension settings with their default values. To change any 
   // Refresh remote changes on refresh command
   "svn.refresh.remoteChanges": false,
 
-  // Set the interval in seconds to check changed files on remote repository and show in statusbar. 0 to disable
+  // Check the remote repository every N seconds and show the number of changed paths in the status bar. Set to 0 for manual refresh only.
   "svn.remoteChanges.checkFrequency": 300,
 
   // Show the output window when the extension starts

@@ -2,7 +2,7 @@ import { Uri } from "vscode";
 import { ISvnInfo, ISvnLogEntry } from "./common/types";
 import { PathNormalizer } from "./pathNormalizer";
 import { Svn } from "./svn";
-import { Repository as BaseRepository } from "./svnRepository";
+import { encodeUriAsUrl, Repository as BaseRepository } from "./svnRepository";
 
 export interface IRemoteRepository {
   branchRoot: Uri;
@@ -67,7 +67,7 @@ export class RemoteRepository implements IRemoteRepository {
   }
 
   public static async open(svn: Svn, uri: Uri): Promise<RemoteRepository> {
-    const repo = await svn.open(uri.toString(true), "");
+    const repo = await svn.open(encodeUriAsUrl(uri), "");
     return new RemoteRepository(repo);
   }
 

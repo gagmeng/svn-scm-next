@@ -49,8 +49,6 @@ async function init(
   registerCommands(sourceControlManager, disposables);
   registerConfigMigration();
 
-  disposables.push(sourceControlManager, tempSvnFs);
-
   // Each provider registers its own commands, so one that throws would take
   // out every provider constructed after it — the symptom being commands from
   // that point onwards reported as "not found" while earlier ones still work.
@@ -116,6 +114,9 @@ async function init(
       );
     }
   }
+
+  // 按注册顺序释放：先让视图取消订阅，再关闭工作副本，避免退出时触发刷新。
+  disposables.push(sourceControlManager, tempSvnFs);
 
   outputChannel.appendLine(`Using svn "${info.version}" from "${info.path}"`);
 

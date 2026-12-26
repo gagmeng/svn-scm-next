@@ -59,7 +59,7 @@ export class SvnHistoryProvider implements Disposable {
   readonly onDidChangeHistoryItemRefs: Event<SourceControlHistoryItemRefsChangeEvent> =
     this._onDidChangeHistoryItemRefs.event;
 
-  private disposables: Disposable[] = [];
+  private disposed = false;
 
   /**
    * The copy-revision command is contributed by the extension, but every open
@@ -90,8 +90,9 @@ export class SvnHistoryProvider implements Disposable {
   }
 
   dispose() {
-    this.disposables.forEach(d => d.dispose());
-    this.disposables = [];
+    this.disposed = true;
+    this._onDidChangeCurrentHistoryItemRefs.dispose();
+    this._onDidChangeHistoryItemRefs.dispose();
   }
 
   get currentHistoryItemRef(): SourceControlHistoryItemRef | undefined {
@@ -107,11 +108,13 @@ export class SvnHistoryProvider implements Disposable {
   }
 
   async updateRefs(): Promise<void> {
+    if (this.disposed) return;
     try {
-      // Use the max revision across all items in the working copy,
-      // matching TortoiseSVN's behaviour when a subfolder is opened.
+      // 查询期间用户可能关闭工作副本，不再启动下一次查询或更新已释放的 SCM 视图。
       const localRevision = await this.repository.getMaxRevision();
+      if (this.disposed) return;
       const info = await this.repository.getInfo("", undefined, true);
+      if (this.disposed) return;
       const branch = info.url
         ? info.url.replace(info.repository.root, "").replace(/^\//, "")
         : "trunk";

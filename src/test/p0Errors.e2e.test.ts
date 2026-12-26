@@ -327,7 +327,9 @@ suite("P0 timeouts and error UI against a working copy", () => {
       assert.match(log, /timed out commit retried/);
       assert.match(log, /M \/trunk\/timed\.txt/);
       assert.strictEqual(runSvn("status", rel).trim(), "");
-      assert.deepStrictEqual(infos, [`1 file commited: revision ${head}.`]);
+      assert.deepStrictEqual(infos, [
+        l10n.t("1 path committed: revision {0}.", String(head))
+      ]);
     } finally {
       // Never leave the fixture modified for the next test, even on failure.
       if (fs.existsSync(hookFile)) {

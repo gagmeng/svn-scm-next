@@ -218,8 +218,36 @@ suite("P0 explorer package contributions", () => {
       "svn.updateExplorer",
       "svn.commitExplorer",
       "svn.openChangeBaseExplorer",
-      "svn.createPatchExplorer"
+      "svn.showLogForPath"
     ];
+    const submenu = explorer.find(item => item.submenu);
+    assert.strictEqual(explorer.length, 5);
+    assert.strictEqual(submenu.group, "7_modification@4");
+    const more = pkg.contributes.menus[submenu.submenu] as any[];
+    const patch = more.find(item => item.command === "svn.createPatchExplorer");
+    assert.strictEqual(patch.when, submenu.when);
+    assert.strictEqual(more.at(-1)?.command, "svn.revertExplorer");
+    assert.strictEqual(new Set(more.map(item => item.command)).size, 11);
+    const title = pkg.contributes.menus["scm/title"] as any[];
+    assert.deepStrictEqual(
+      title
+        .filter(item => item.group?.startsWith("navigation"))
+        .map(item => item.command),
+      ["svn.commitWithMessage", "svn.refresh", "svn.pickCommitMessage"]
+    );
+    for (const menu of [
+      "scm/resourceState/context",
+      "scm/resourceGroup/context"
+    ]) {
+      const items = pkg.contributes.menus[menu] as any[];
+      assert.ok(
+        !items.some(
+          item =>
+            item.group === "inline" && item.command.startsWith("svn.revert")
+        )
+      );
+      assert.ok(items.some(item => item.command.startsWith("svn.revert")));
+    }
 
     const groups = expected.map((command, index) => {
       const entry = explorer.find((m: any) => m.command === command);

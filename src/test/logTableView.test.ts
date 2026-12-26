@@ -504,6 +504,38 @@ suite("Log table substrate", () => {
       controller.dispose();
     });
 
+    test("共享缓存只向尚未收到统计的视图补发一次，含不可用结果", async () => {
+      const provider = new FakeProvider();
+      provider.addSource("wc", [entry("7"), entry("6")], true);
+      const editor = controllerFor(provider);
+      const sidebar = controllerFor(provider);
+      try {
+        await editor.controller.handleMessage({ command: "ready" });
+        await sidebar.controller.handleMessage({ command: "ready" });
+        const select = { command: "selectRevision", key: "wc", revision: "7" };
+        await editor.controller.handleMessage(select);
+        const before = sidebar.posted.length;
+        assert.deepStrictEqual(sidebar.posted.at(-1)?.stats, {});
+        await sidebar.controller.handleMessage(select);
+        await sidebar.controller.handleMessage(select);
+        assert.equal(sidebar.posted.length, before + 1);
+        assert.deepStrictEqual(
+          sidebar.posted.at(-1)?.stats,
+          editor.posted.at(-1)?.stats
+        );
+        provider.stats.get("wc")!.set("6", null);
+        const unavailable = { ...select, revision: "6" };
+        await sidebar.controller.handleMessage(unavailable);
+        await sidebar.controller.handleMessage(unavailable);
+        assert.strictEqual(sidebar.posted.at(-1)?.stats["6"], null);
+        assert.equal(sidebar.posted.length, before + 2);
+        assert.deepStrictEqual(provider.statsLoads, ["wc@7"]);
+      } finally {
+        editor.controller.dispose();
+        sidebar.controller.dispose();
+      }
+    });
+
     test("rapid row changes are debounced to the last revision", async () => {
       const provider = new FakeProvider();
       provider.addSource("svn://one", [entry("7"), entry("6")], true);

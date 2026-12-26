@@ -1,7 +1,9 @@
 import * as path from "path";
 import { l10n, SourceControlResourceState, window } from "vscode";
-import { exists, lstat, unlink } from "../fs";
-import { deleteDirectory } from "../util";
+import { Status } from "../common/types";
+import { lstat, unlink } from "../fs";
+import { confirmAction } from "../input/confirm";
+import { deleteDirectory, normalizePath } from "../util";
 import { Command } from "./command";
 
 export class DeleteUnversioned extends Command {
@@ -10,30 +12,34 @@ export class DeleteUnversioned extends Command {
   }
 
   public async execute(...resourceStates: SourceControlResourceState[]) {
-    const selection = await this.getResourceStates(resourceStates);
-    if (selection.length === 0) {
-      return;
-    }
-    const uris = selection.map(resource => resource.resourceUri);
-
-    // Directories are deleted recursively; the confirmation must say so, or
-    // "selected files" reads as if only the top-level entries go away.
+    // SCM 多选可能来自不同分组，不能把受版本控制的路径交给物理删除操作。
+    const selection = (await this.getResourceStates(resourceStates)).filter(
+      item =>
+        item.type === Status.UNVERSIONED &&
+        !item.remote &&
+        item.resourceUri.scheme === "file"
+    );
+    if (!selection.length) return;
+    const uris = [
+      ...new Map(
+        selection.map(({ resourceUri }) => [
+          normalizePath(resourceUri.fsPath),
+          resourceUri
+        ])
+      ).values()
+    ];
+    const directories = new Map<string, boolean>();
     let dirCount = 0;
     for (const uri of uris) {
       try {
-        if (
-          (await exists(uri.fsPath)) &&
-          (await lstat(uri.fsPath)).isDirectory()
-        ) {
-          dirCount++;
-        }
+        const directory = (await lstat(uri.fsPath)).isDirectory();
+        directories.set(uri.fsPath, directory);
+        if (directory) dirCount++;
       } catch {
-        // A vanished entry is fine: the delete loop below reports it.
+        // 无法确认原始类型的目标不参与删除，确认后统一报告。
       }
     }
-
-    const yes = l10n.t("Yes");
-    const answer = await window.showWarningMessage(
+    const confirmed = await confirmAction(
       dirCount > 0
         ? l10n.t(
             "Delete {0} selected item(s), including {1} folder(s) with all their contents? This cannot be undone.",
@@ -44,54 +50,63 @@ export class DeleteUnversioned extends Command {
             "Delete {0} selected file(s)? This cannot be undone.",
             uris.length
           ),
-      { modal: true },
-      yes,
-      l10n.t("No")
+      l10n.t("Delete selected unversioned items")
     );
-    if (answer === yes) {
-      const failures: string[] = [];
+    if (!confirmed) return;
 
-      for (const uri of uris) {
-        const fsPath = uri.fsPath;
-
-        try {
-          if (!(await exists(fsPath))) {
-            continue;
-          }
-
-          const stat = await lstat(fsPath);
-
-          if (stat.isDirectory()) {
-            // Await it: without `await` the recursive delete outlives the
-            // loop, its failures escape the report, and "done" can be shown
-            // while children are still being removed.
-            await deleteDirectory(fsPath);
-          } else {
-            await unlink(fsPath);
-          }
-        } catch (error) {
-          // 文件被其他进程占用（Windows 上很常见）时，静默失败会让用户以为
-          // 已经删掉。收集起来一次报告，逐条记录原因。
-          failures.push(
-            `${path.basename(fsPath)}: ${error instanceof Error ? error.message : String(error)}`
-          );
-          console.error(
-            "SVN: failed to delete unversioned file",
-            fsPath,
-            error
-          );
-        }
-      }
-
-      if (failures.length > 0) {
-        window.showErrorMessage(
-          l10n.t(
-            "Could not delete {0} file(s): {1}",
-            failures.length,
-            failures.join("; ")
-          )
+    // 确认期间可能执行过 svn add，或文件被换成目录。查不到状态时不能回退到 SCM 缓存。
+    const pending = new Set(uris);
+    const failures: string[] = [];
+    await this.runByRepository(uris, async (repository, targets) => {
+      const root = repository.workspaceRoot;
+      let current: Set<string>;
+      try {
+        const statuses = await repository.getStatusForPaths(
+          targets.map(uri => uri.fsPath),
+          "empty"
         );
+        current = new Set(
+          statuses
+            .filter(item => item.status === Status.UNVERSIONED)
+            .map(item => normalizePath(path.resolve(root, item.path)))
+        );
+      } catch (error) {
+        console.error("SVN: unable to verify unversioned paths", root, error);
+        return;
       }
+      for (const uri of targets) {
+        const file = uri.fsPath;
+        if (!current.has(normalizePath(file))) continue;
+        try {
+          const stat = await lstat(file);
+          if (stat.isDirectory() !== directories.get(file)) continue;
+          if (stat.isDirectory()) await deleteDirectory(file);
+          else await unlink(file);
+        } catch (error) {
+          failures.push(
+            `${path.basename(file)}: ${error instanceof Error ? error.message : String(error)}`
+          );
+          console.error("SVN: failed to delete unversioned file", file, error);
+        }
+        pending.delete(uri);
+      }
+    });
+    if (pending.size) {
+      window.showWarningMessage(
+        l10n.t(
+          "Skipped deletion because the path changed or could not be verified as unversioned: {0}",
+          [...pending].map(uri => uri.fsPath).join(", ")
+        )
+      );
+    }
+    if (failures.length) {
+      window.showErrorMessage(
+        l10n.t(
+          "Could not delete {0} file(s): {1}",
+          failures.length,
+          failures.join("; ")
+        )
+      );
     }
   }
 }

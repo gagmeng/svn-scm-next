@@ -48,7 +48,9 @@ suite("Log table docked view", () => {
     await timeout(500);
   });
 
-  suiteTeardown(() => {
+  suiteTeardown(async () => {
+    // 不让宿主继续为随后销毁的临时工作副本绘制 SCM 输入框。
+    await commands.executeCommand("workbench.view.explorer");
     sourceControlManager.openRepositories.forEach(r => r.dispose());
     testUtil.destroyAllTempPaths();
   });

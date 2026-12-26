@@ -1,97 +1,152 @@
 import * as path from "path";
-import { Status } from "../common/types";
+import { l10n } from "vscode";
+import { PropStatus, Status } from "../common/types";
 import type { Repository } from "../repository";
 import type { Resource } from "../resource";
 import { isDescendant } from "../util";
 
-export interface CommitGroup {
-  readonly root: string;
-  readonly paths: string[];
+export interface CommitPathInfo {
+  status?: { letter: string; label: string };
+  move?: { from: string } | { to: string };
+  addedParent?: boolean;
 }
 
-// SVN 使用 --depth empty，必须显式提交移动的两端和新增的父目录，不能递归选中同级文件。
-export function collectCommitPaths(
-  repository: Pick<
-    Repository,
-    "root" | "getResourceFromFile" | "normalizeStageKey"
-  >,
+export interface CommitGroup {
+  readonly root: string;
+  readonly paths: readonly string[];
+  readonly staged?: boolean;
+  readonly details?: ReadonlyMap<string, CommitPathInfo>;
+}
+
+export interface PlannedCommit extends CommitGroup {
+  readonly repository: Repository;
+  commit(message: string): Promise<string>;
+}
+
+type ResourceLookup = Pick<
+  Repository,
+  "root" | "getResourceFromFile" | "normalizeStageKey"
+>;
+
+function snapshotStatus(resource: Resource): CommitPathInfo["status"] {
+  if (resource.remote) return;
+  if (resource.conflictKind === "tree") {
+    return { letter: "C", label: l10n.t("Tree conflict") };
+  }
+  if (resource.props === PropStatus.CONFLICTED) {
+    return { letter: "C", label: l10n.t("Property conflict") };
+  }
+  if (resource.letter) {
+    return { letter: resource.letter, label: resource.decorations.tooltip! };
+  }
+  if (resource.props === PropStatus.MODIFIED) {
+    return { letter: "M", label: l10n.t("Properties modified") };
+  }
+  return undefined;
+}
+
+// --depth empty requires both ends of moves and added ancestors, but not
+// siblings. Build the annotations in that same pass; do not rescan after the
+// dialog opens, or infer a missing status from the other end of a move.
+function collectSnapshot(
+  repository: ResourceLookup,
   resources: readonly Resource[]
-): string[] {
+) {
+  const keyOf = (file: string) => repository.normalizeStageKey(file);
+  const selected = new Map(
+    resources.map(r => [keyOf(r.resourceUri.fsPath), r])
+  );
   const paths = new Map<string, string>();
-  const visited = new Set<string>();
-  const add = (file: string) => {
-    const key = repository.normalizeStageKey(file);
-    if (!paths.has(key)) {
-      paths.set(key, file);
-    }
+  const details = new Map<string, CommitPathInfo>();
+  const add = (file: string, resource?: Resource): CommitPathInfo => {
+    const key = keyOf(file);
+    const existing = paths.get(key);
+    if (existing !== undefined) return details.get(existing)!;
+    paths.set(key, file);
+    const info: CommitPathInfo = {};
+    const known = selected.get(key) ?? resource;
+    if (known) info.status = snapshotStatus(known);
+    details.set(file, info);
+    return info;
   };
 
-  const selectedResources = new Map<string, Resource>();
-  for (const resource of resources) {
-    selectedResources.set(
-      repository.normalizeStageKey(resource.resourceUri.fsPath),
-      resource
-    );
-  }
+  const addResource = (
+    resource: Resource,
+    file = resource.resourceUri.fsPath
+  ) => {
+    const info = add(file, resource);
+    const other = resource.renameResourceUri?.fsPath;
+    if (other && resource.type === Status.ADDED) {
+      info.move = { from: other };
+      add(other).move = { to: file };
+    } else if (other && resource.type === Status.DELETED) {
+      info.move = { to: other };
+      add(other).move = { from: file };
+    }
+    return info;
+  };
 
+  const visited = new Set([keyOf(repository.root)]);
   const addAddedParents = (start: string) => {
     for (
       let dir = path.dirname(start);
       isDescendant(repository.root, dir);
       dir = path.dirname(dir)
     ) {
-      const key = repository.normalizeStageKey(dir);
-      if (
-        visited.has(key) ||
-        key === repository.normalizeStageKey(repository.root)
-      ) {
-        break;
-      }
+      const key = keyOf(dir);
+      if (visited.has(key)) break;
       visited.add(key);
-      // Prefer a resource resolved live for this operation (its status query
-      // may know about an added directory the cached SCM model does not yet
-      // contain). Walk past non-added directories so a moved directory whose
-      // intermediate subdirectory is not reported as added is still found.
-      const parent =
-        selectedResources.get(key) ?? repository.getResourceFromFile(dir);
-      if (parent?.type !== Status.ADDED) {
-        continue;
-      }
-      add(dir);
-      if (parent.renameResourceUri) {
-        add(parent.renameResourceUri.fsPath);
+      // A live Explorer status takes precedence over the cached SCM model.
+      // A moved ancestor can sit above an unchanged intermediate directory.
+      const parent = selected.get(key) ?? repository.getResourceFromFile(dir);
+      if (parent?.type === Status.ADDED) {
+        addResource(parent, dir).addedParent = true;
       }
     }
   };
 
   for (const resource of resources) {
-    const file = resource.resourceUri.fsPath;
-    add(file);
-    if (resource.renameResourceUri) {
-      // Renamed-added carries the old path; deleted-with-moved-to carries the
-      // new path. Both ends are required by `svn commit --depth empty`.
-      if (resource.type === Status.ADDED || resource.type === Status.DELETED) {
-        add(resource.renameResourceUri.fsPath);
-      }
-    }
-    addAddedParents(file);
+    addResource(resource);
+    addAddedParents(resource.resourceUri.fsPath);
     if (resource.type === Status.DELETED && resource.renameResourceUri) {
       addAddedParents(resource.renameResourceUri.fsPath);
     }
   }
-  return [...paths.values()];
+  return { paths: [...paths.values()], details };
 }
 
-// 输入说明时可能继续暂存；预览、提交和清理必须针对同一份选择。
-export function stagedCommit(repository: Repository) {
-  const selected = [...repository.stagedChanges.resourceStates];
-  const paths = collectCommitPaths(repository, selected);
+export function collectCommitPaths(
+  repository: ResourceLookup,
+  resources: readonly Resource[]
+): string[] {
+  return collectSnapshot(repository, resources).paths;
+}
+
+export function selectedCommit(
+  repository: Repository,
+  resources: readonly Resource[]
+): PlannedCommit {
+  const { paths, details } = collectSnapshot(repository, resources);
   return {
+    repository,
     root: repository.workspaceRoot,
-    paths,
+    paths: Object.freeze(paths),
+    details,
+    commit: message => repository.commitFiles(message, [...paths])
+  };
+}
+
+// Staging can change while the message is edited. Only clear this snapshot.
+export function stagedCommit(repository: Repository): PlannedCommit {
+  const selected = [...repository.stagedChanges.resourceStates];
+  const group = selectedCommit(repository, selected);
+  return {
+    ...group,
+    staged: true,
     async commit(message: string) {
-      const result = await repository.commitFiles(message, paths);
-      // commitFiles 已刷新工作副本，通常不再需要发起第二次状态查询。
+      const result = await group.commit(message);
+      // 空输出表示没有生成修订，不主动移除可能仍有改动的暂存项。
+      if (!result.trim()) return result;
       let changed = false;
       for (const state of selected) {
         const key = repository.normalizeStageKey(state.resourceUri.fsPath);

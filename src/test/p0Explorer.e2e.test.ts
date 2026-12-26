@@ -521,7 +521,9 @@ suite("P0 explorer commands against a working copy", () => {
     assert.match(log, /M \/trunk\/commit-folder\/a\.txt/);
     assert.match(log, /M \/trunk\/commit-folder\/b\.txt/);
     assert.doesNotMatch(log, /commit-file\.txt/);
-    assert.deepStrictEqual(infos, [`2 files commited: revision ${head}.`]);
+    assert.deepStrictEqual(infos, [
+      l10n.t("{0} paths committed: revision {1}.", 2, String(head))
+    ]);
     assert.deepStrictEqual(warnings, []);
     assert.deepStrictEqual(errors, []);
     assert.strictEqual(repository.inputBox.value, "");
@@ -534,11 +536,17 @@ suite("P0 explorer commands against a working copy", () => {
     this.retries(0);
     const target = uriOf("commit-file.txt");
     const before = Number(youngest());
-    await commitViaPanel(
-      "svn.commitExplorer",
-      [target, [target]],
-      "single file commit"
-    );
+    repository.inputBox.value = "留给其他暂存文件的原稿";
+    try {
+      await commitViaPanel(
+        "svn.commitExplorer",
+        [target, [target]],
+        "single file commit"
+      );
+      assert.strictEqual(repository.inputBox.value, "留给其他暂存文件的原稿");
+    } finally {
+      repository.inputBox.value = "";
+    }
     const head = youngest();
     assert.strictEqual(Number(head), before + 1);
     const log = runSvn("log", "-v", "-r", "HEAD");
@@ -548,7 +556,9 @@ suite("P0 explorer commands against a working copy", () => {
     assert.strictEqual(runSvn("status", "commit-file.txt").trim(), "");
     // Unrelated local modifications are left untouched.
     assert.match(runSvn("status", "diff"), /^M/m);
-    assert.deepStrictEqual(infos, [`1 file commited: revision ${head}.`]);
+    assert.deepStrictEqual(infos, [
+      l10n.t("1 path committed: revision {0}.", String(head))
+    ]);
     assert.deepStrictEqual(warnings, []);
     assert.deepStrictEqual(errors, []);
   });
@@ -597,7 +607,9 @@ suite("P0 explorer commands against a working copy", () => {
     assert.match(log, /shared entry commit/);
     assert.match(log, /M \/trunk\/commit-resource\.txt/);
     assert.strictEqual(runSvn("status", "commit-resource.txt").trim(), "");
-    assert.deepStrictEqual(infos, [`1 file commited: revision ${head}.`]);
+    assert.deepStrictEqual(infos, [
+      l10n.t("1 path committed: revision {0}.", String(head))
+    ]);
     assert.deepStrictEqual(warnings, []);
     assert.deepStrictEqual(errors, []);
   });
@@ -689,7 +701,9 @@ suite("P0 explorer commands against a working copy", () => {
     assert.match(log, /\/trunk\/commit-empty\.txt/);
     assert.match(log, /<msg><\/msg>|<msg\/>/);
     assert.strictEqual(runSvn("status", "commit-empty.txt").trim(), "");
-    assert.deepStrictEqual(infos, [`1 file commited: revision ${head}.`]);
+    assert.deepStrictEqual(infos, [
+      l10n.t("1 path committed: revision {0}.", String(head))
+    ]);
     assert.deepStrictEqual(errors, []);
   });
 
@@ -728,7 +742,7 @@ suite("P0 explorer commands against a working copy", () => {
     const deleteLog = runSvn("log", "-v", "-r", "HEAD");
     assert.match(deleteLog, /D \/trunk\/commit-deleted\.txt/);
     assert.deepStrictEqual(infos, [
-      `1 file commited: revision ${afterDelete}.`
+      l10n.t("1 path committed: revision {0}.", String(afterDelete))
     ]);
     assert.strictEqual(runSvn("status", "commit-deleted.txt").trim(), "");
 
@@ -739,7 +753,9 @@ suite("P0 explorer commands against a working copy", () => {
     assert.strictEqual(Number(afterAdd), Number(afterDelete) + 1);
     const addLog = runSvn("log", "-v", "-r", "HEAD");
     assert.match(addLog, /A \/trunk\/commit-added\.txt/);
-    assert.deepStrictEqual(infos, [`1 file commited: revision ${afterAdd}.`]);
+    assert.deepStrictEqual(infos, [
+      l10n.t("1 path committed: revision {0}.", String(afterAdd))
+    ]);
     assert.strictEqual(runSvn("status", "commit-added.txt").trim(), "");
     assert.deepStrictEqual(errors, []);
   });
@@ -764,7 +780,9 @@ suite("P0 explorer commands against a working copy", () => {
     );
     assert.strictEqual(runSvn("status", "commit-old.txt").trim(), "");
     assert.strictEqual(runSvn("status", "commit-renamed.txt").trim(), "");
-    assert.deepStrictEqual(infos, [`2 files commited: revision ${head}.`]);
+    assert.deepStrictEqual(infos, [
+      l10n.t("{0} paths committed: revision {1}.", 2, String(head))
+    ]);
     assert.deepStrictEqual(errors, []);
   });
 
@@ -789,7 +807,9 @@ suite("P0 explorer commands against a working copy", () => {
     assert.match(log, /resource commit/);
     assert.match(log, /M \/trunk\/commit-cancel\.txt/);
     assert.strictEqual(runSvn("status", "commit-cancel.txt").trim(), "");
-    assert.deepStrictEqual(infos, [`1 file commited: revision ${head}.`]);
+    assert.deepStrictEqual(infos, [
+      l10n.t("1 path committed: revision {0}.", String(head))
+    ]);
     assert.deepStrictEqual(errors, []);
   });
 

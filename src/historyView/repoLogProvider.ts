@@ -15,10 +15,11 @@ import {
   ISvnLogEntryPath
 } from "../common/types";
 import { exists } from "../fs";
+import { confirmAction } from "../input/confirm";
 import { SourceControlManager } from "../source_control_manager";
 import { IRemoteRepository } from "../remoteRepository";
 import { Repository } from "../repository";
-import { dispose, toDisposable, unwrap } from "../util";
+import { dispose, fixPegRevision, toDisposable, unwrap } from "../util";
 import { LogPageStorage } from "./logPageStorage";
 import {
   freshJoinsStored,
@@ -560,6 +561,16 @@ export class RepoLogProvider implements Disposable {
    */
   private activeKey: string | undefined;
 
+  public get activeSource(): string | undefined {
+    return this.activeKey;
+  }
+
+  private revealSource(key: string): void {
+    // 首次从资源管理器打开时，日志视图可能还未创建，不能只依赖事件。
+    this.activeKey = key;
+    this._onDidAddSource.fire(key);
+  }
+
   /** Reported by a table host whenever it changes the selected source. */
   public noteActiveSource(key: string | undefined): void {
     this.activeKey = key;
@@ -731,8 +742,13 @@ export class RepoLogProvider implements Disposable {
     box.show();
   }
 
-  private async addRepolike(repoLike: string, rev: string) {
-    // TODO save user's custom repositories
+  private async addRepolike(
+    input: string | Uri,
+    rev: string,
+    local?: { repo: Repository; baseRevision: number }
+  ) {
+    // Uri 来自 svn info，已经是仓库 URL；只有手填文本可能是工作副本路径。
+    const repoLike = typeof input === "string" ? input : input.toString(true);
     const item: ICachedLog = {
       entries: [],
       isComplete: false,
@@ -748,10 +764,16 @@ export class RepoLogProvider implements Disposable {
     // The cache is keyed by the *normalized* URI (`toString(true)`), so the
     // raw input is only a cheap first guess; the authoritative duplicate check
     // happens below once the target URL is known.
-    if (this.logCache.has(repoLike)) {
-      window.showWarningMessage(l10n.t("This log source already exists."));
+    const existing = this.logCache.get(repoLike);
+    if (existing) {
+      // 同一 URL 可能先作为远端源打开，或来自另一份检出。以本次显式选择为准。
+      if (local) {
+        existing.repo = local.repo;
+        existing.persisted.baseRevision = local.baseRevision;
+      } else
+        window.showWarningMessage(l10n.t("This log source already exists."));
       // Still switch the view to it: the user explicitly asked for this log.
-      this._onDidAddSource.fire(repoLike);
+      this.revealSource(repoLike);
       return;
     }
 
@@ -760,44 +782,53 @@ export class RepoLogProvider implements Disposable {
       return;
     }
 
-    const repo = this.sourceControlManager.getRepository(repoLike);
-
     try {
+      const fileUri =
+        typeof input === "string" && /^file:\/\//i.test(input)
+          ? Uri.parse(input)
+          : undefined;
+      const localPath = fileUri?.fsPath ?? repoLike;
+      const repo =
+        typeof input === "string"
+          ? this.sourceControlManager.getRepository(localPath)
+          : null;
       let uri: Uri;
       if (repo === null) {
-        if (repoLike.startsWith("^")) {
-          const workspaceFolder = unwrap(workspace.workspaceFolders)[0];
-          const wsrepo = this.sourceControlManager.getRepository(
-            workspaceFolder.uri
-          );
+        if (input instanceof Uri) {
+          uri = input;
+        } else if (repoLike.startsWith("^/")) {
+          const manager = this.sourceControlManager;
+          const wsrepo =
+            manager.getRepository(workspace.workspaceFolders?.[0]?.uri) ??
+            (manager.repositories.length === 1
+              ? manager.repositories[0]
+              : undefined);
           if (!wsrepo) {
             throw new Error("No repository in workspace root");
           }
-          const info = await wsrepo.getInfo(repoLike);
+          const info = await wsrepo.getInfo(fixPegRevision(repoLike), rev);
           // `^/path` that does not exist at the requested revision yields an
           // empty `<info>` rather than an error.
           if (!info.url) {
             throw new Error("path has no URL at this revision");
           }
           uri = Uri.parse(info.url);
-        } else if (path.isAbsolute(repoLike) || /^file:\/\//i.test(repoLike)) {
-          // `Uri.parse("C:\\wc")` yields scheme "c", not `file:` — a local
-          // path has to go through `Uri.file`.
-          const local = /^file:\/\//i.test(repoLike)
-            ? Uri.parse(repoLike)
-            : Uri.file(repoLike);
-          const info = await this.sourceControlManager.getInfoForLocalPath(
-            local.fsPath
-          );
-          if (!info) {
+        } else if (path.isAbsolute(repoLike) || fileUri) {
+          // 手填 file:// 既可能指向检出目录，也可能是版本库中的路径。
+          const info =
+            !fileUri || (await exists(localPath))
+              ? await this.sourceControlManager.getInfoForLocalPath(localPath)
+              : undefined;
+          if (info) {
+            uri = Uri.parse(info.url);
+            item.persisted.baseRevision = parseInt(info.revision, 10);
+          } else if (fileUri) {
+            uri = fileUri;
+          } else {
             throw new Error(
               "not a working copy, and no repository URL could be read"
             );
           }
-          uri = Uri.parse(info.url);
-          // A local source can show the working copy's BASE marker, which a
-          // plain URL cannot.
-          item.persisted.baseRevision = parseInt(info.revision, 10);
         } else {
           uri = Uri.parse(repoLike);
           if (!uri.scheme || uri.scheme.length < 2) {
@@ -806,10 +837,13 @@ export class RepoLogProvider implements Disposable {
             );
           }
         }
-        item.repo = await this.sourceControlManager.getRemoteRepository(uri);
+        item.repo =
+          local?.repo ??
+          (await this.sourceControlManager.getRemoteRepository(uri));
+        if (local) item.persisted.baseRevision = local.baseRevision;
         item.svnTarget = uri;
       } else {
-        const svninfo = await repo.getInfo(repoLike, rev);
+        const svninfo = await repo.getInfo(fixPegRevision(localPath), rev);
         if (!svninfo.url) {
           throw new Error("path has no URL at this revision");
         }
@@ -830,13 +864,13 @@ export class RepoLogProvider implements Disposable {
     const repoName = item.svnTarget.toString(true);
     if (this.logCache.has(repoName)) {
       window.showWarningMessage(l10n.t("This log source already exists."));
-      this._onDidAddSource.fire(repoName);
+      this.revealSource(repoName);
       return;
     }
 
     this.logCache.set(repoName, item);
     this._onDidChangeLogData.fire(undefined);
-    this._onDidAddSource.fire(repoName);
+    this.revealSource(repoName);
     // First page is fetched lazily, when the node is expanded.
   }
 
@@ -973,16 +1007,15 @@ export class RepoLogProvider implements Disposable {
       return;
     }
 
-    const answer = await window.showWarningMessage(
+    const confirmed = await confirmAction(
       l10n.t(
-        "Undo r{0} in the working copy at {1}? The change is left uncommitted, for you to commit.",
+        "Apply the reverse of r{0} to the working copy at {1}? This creates only local, uncommitted changes. Repository history is not changed.",
         commit.revision,
         repo.workspaceRoot
       ),
-      { modal: true },
-      l10n.t("Undo revision")
+      l10n.t("Apply reverse changes locally")
     );
-    if (!answer) {
+    if (!confirmed) {
       return;
     }
 
@@ -990,7 +1023,7 @@ export class RepoLogProvider implements Disposable {
       await repo.reverseMerge(commit.revision);
       window.showInformationMessage(
         l10n.t(
-          "r{0} was undone in the working copy. Review and commit the change.",
+          "Applied the reverse of r{0} locally. Review the changes before committing.",
           commit.revision
         )
       );
@@ -1281,12 +1314,11 @@ export class RepoLogProvider implements Disposable {
       return;
     }
 
-    let url: string | undefined;
+    let info;
     try {
       // `svn info` resolves the URL for both files and folders, including
       // paths inside the working copy that are themselves externals.
-      const info = await repo.getInfo(fsPath);
-      url = info.url;
+      info = await repo.getInfo(fixPegRevision(fsPath));
     } catch (error) {
       await window.showWarningMessage(
         l10n.t(
@@ -1302,7 +1334,7 @@ export class RepoLogProvider implements Disposable {
     // `svn info` exit 0 with an empty `<info>` element, so the failure is an
     // absent `url`, not an exception. Passing `undefined` on would build a
     // log source out of nothing and fail later inside `Uri.parse`.
-    if (!url) {
+    if (!info.url) {
       window.showWarningMessage(
         l10n.t(
           "{0} has no URL at HEAD — it may be deleted or not under version control.",
@@ -1312,8 +1344,16 @@ export class RepoLogProvider implements Disposable {
       return;
     }
 
-    await this.addRepolike(url, "HEAD");
-    await commands.executeCommand("workbench.view.scm");
+    const target = Uri.parse(info.url);
+    const root = repo.branchRoot.toString(true).replace(/[/]+$/, "");
+    const key = target.toString(true);
+    // 外部检出可能指向其他仓库，不能把它关联到外层工作副本。
+    const local =
+      key === root || key.startsWith(root + "/")
+        ? { repo, baseRevision: parseInt(info.revision, 10) }
+        : undefined;
+    await this.addRepolike(target, "HEAD", local);
+    await commands.executeCommand("repologTable.focus");
   }
 
   /** The view title "Show log for repository root" command. */
@@ -1343,7 +1383,7 @@ export class RepoLogProvider implements Disposable {
       target = picked.repo;
     }
 
-    await this.addRepolike(target.repositoryRoot.toString(true), "HEAD");
+    await this.addRepolike(target.repositoryRoot, "HEAD");
   }
 
   /**

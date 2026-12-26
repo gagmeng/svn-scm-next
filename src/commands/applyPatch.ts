@@ -1,6 +1,8 @@
 import * as path from "path";
+import { promises as fs } from "original-fs";
+import * as tmp from "tmp";
 import { l10n, window } from "vscode";
-import { readFile } from "../fs";
+import { isDescendant } from "../util";
 import {
   countPatchHunks,
   isPatchFullyApplied,
@@ -18,11 +20,11 @@ function noEffectReason(
   hunkCount: number
 ): NoEffectReason {
   if (parsed.statuses.length === 0) {
-    if (parsed.alreadyApplied) {
-      return "alreadyApplied";
-    }
     if (parsed.skipped.length > 0) {
       return "skipped";
+    }
+    if (parsed.alreadyApplied) {
+      return "alreadyApplied";
     }
     // `svn patch` exits 0 with no output for an empty/invalid patch, and for
     // a property patch whose changes are already in the working copy.
@@ -32,6 +34,38 @@ function noEffectReason(
     return "alreadyApplied";
   }
   return undefined;
+}
+
+/** SVN 1.9 对纯追加重放可能只返回 G。只有目标的完整差异逐字节匹配才自动跳过。 */
+export async function matchesWorkingCopyPatch(
+  repository: Pick<Repository, "workspaceRoot" | "patchBuffer">,
+  files: string[],
+  patch: Buffer
+): Promise<boolean> {
+  if (!files.length || !patch.length) return false;
+  const root = repository.workspaceRoot;
+  try {
+    const realRoot = await fs.realpath(root);
+    const paths: string[] = [];
+    for (const file of files) {
+      const target = path.resolve(root, file);
+      const relative = path.relative(root, target);
+      // 路径来自预览输出；不允许退化为整仓 diff、选项或越界读取。
+      if (
+        !relative ||
+        relative.startsWith("-") ||
+        !isDescendant(root, target) ||
+        !isDescendant(realRoot, await fs.realpath(target)) ||
+        !(await fs.lstat(target)).isFile()
+      )
+        return false;
+      paths.push(target);
+    }
+    return patch.equals(await repository.patchBuffer(paths));
+  } catch {
+    // 无法比较不代表补丁未应用，交给用户明确确认。
+    return false;
+  }
 }
 
 export class ApplyPatch extends Command {
@@ -55,20 +89,32 @@ export class ApplyPatch extends Command {
       return;
     }
 
-    const patchFile = uris[0].fsPath;
-    const applyLabel = l10n.t("Apply");
-
-    // Preview first: `--dry-run` reports exactly what would happen — files
-    // touched and, critically, conflicts — without modifying the working copy.
-    let affectedFiles: string[];
-    let hunkCount: number;
+    // 预检、确认和实际应用共用同一份原始字节。原文件可能在对话框打开时被重新生成。
+    let snapshot: tmp.FileResultNoFd | undefined;
     try {
+      snapshot = tmp.fileSync({
+        prefix: "svn-patch-",
+        discardDescriptor: true
+      });
+      const patchFile = snapshot.name;
+      const patch = await fs.readFile(uris[0].fsPath);
+      await fs.writeFile(patchFile, patch);
       const dryOutput = await repository.applyPatch(patchFile, true);
       const parsed = parsePatchOutput(dryOutput);
       const statuses = parsed.statuses;
       const conflicts = statuses.filter(status => status.conflict);
-      hunkCount = countPatchHunks((await readFile(patchFile)).toString("utf8"));
-      const reason = noEffectReason(parsed, hunkCount);
+      const hunkCount = countPatchHunks(patch.toString("utf8"));
+      const affectedFiles = statuses.map(status => status.path);
+      let reason = noEffectReason(parsed, hunkCount);
+      if (
+        !reason &&
+        hunkCount > 0 &&
+        !parsed.skipped.length &&
+        statuses.every(s => s.status === "G") &&
+        (await matchesWorkingCopyPatch(repository, affectedFiles, patch))
+      ) {
+        reason = "alreadyApplied";
+      }
 
       if (reason !== undefined) {
         if (reason === "alreadyApplied") {
@@ -90,57 +136,106 @@ export class ApplyPatch extends Command {
         return;
       }
 
-      affectedFiles = statuses.map(status => status.path);
       const detail =
         affectedFiles.slice(0, 8).join(", ") +
         (affectedFiles.length > 8 ? ` … +${affectedFiles.length - 8}` : "");
-      const choice = await window.showInformationMessage(
-        conflicts.length > 0
-          ? l10n.t(
-              "Patch touches {0} file(s), {1} with conflicts: {2}. Apply anyway?",
-              statuses.length,
-              conflicts.length,
-              detail
-            )
-          : l10n.t(
+      const warnings: string[] = [];
+      if (parsed.skipped.length) {
+        warnings.push(
+          l10n.t(
+            "Patch target(s) not found in the working copy: {0}",
+            parsed.skipped.join(", ")
+          )
+        );
+      }
+      if (conflicts.length) {
+        warnings.push(
+          l10n.t(
+            "Patch touches {0} file(s), {1} with conflicts: {2}. Apply anyway?",
+            statuses.length,
+            conflicts.length,
+            detail
+          )
+        );
+      }
+      if (parsed.alreadyApplied || statuses.some(s => s.status.includes("G"))) {
+        warnings.push(
+          l10n.t(
+            "Some changes may already be present. Applying again could duplicate content. Review these files before continuing: {0}",
+            detail
+          )
+        );
+      }
+      const applyLabel = warnings.length
+        ? l10n.t("Apply Anyway")
+        : l10n.t("Apply");
+      const choice = warnings.length
+        ? await window.showWarningMessage(
+            warnings.join("\n"),
+            { modal: true },
+            applyLabel
+          )
+        : await window.showInformationMessage(
+            l10n.t(
               "Patch applies cleanly to {0} file(s): {1}. Apply?",
               statuses.length,
               detail
             ),
-        { modal: true },
-        applyLabel
-      );
+            { modal: true },
+            applyLabel
+          );
       if (choice !== applyLabel) {
         return;
       }
-    } catch (error) {
-      await handleSvnError(error, "applyPatch", repository.root);
-      return;
-    }
 
-    try {
       const output = await repository.applyPatch(
         patchFile,
         false,
         affectedFiles.map(file => path.join(repository.workspaceRoot, file))
       );
-      // `svn patch` prints one status line per affected path ("U foo.ts", …);
-      // reject hunks and conflict summaries must not be counted as files.
-      const parsed = parsePatchOutput(output);
-      const reason = noEffectReason(parsed, hunkCount);
-      if (reason === "alreadyApplied" || reason === "nothing") {
-        window.showInformationMessage(
-          reason === "alreadyApplied"
-            ? l10n.t("Patch has already been applied; nothing to do.")
-            : l10n.t("Patch contains no applicable changes.")
-        );
-        return;
-      }
-      window.showInformationMessage(
-        l10n.t("Patch applied: {0} file(s) affected", parsed.statuses.length)
-      );
+      reportPatchResult(parsePatchOutput(output), hunkCount);
     } catch (error) {
       await handleSvnError(error, "applyPatch", repository.root);
+    } finally {
+      snapshot?.removeCallback();
     }
   }
+}
+
+function reportPatchResult(parsed: ParsedPatchOutput, hunkCount: number) {
+  // 确认期间工作副本仍可能改变；退出码为 0 不代表没有跳过或冲突。
+  const conflicts = parsed.statuses.filter(status => status.conflict);
+  const issues: string[] = [];
+  if (parsed.skipped.length) {
+    issues.push(
+      l10n.t(
+        "Patch target(s) not found in the working copy: {0}",
+        parsed.skipped.join(", ")
+      )
+    );
+  }
+  if (conflicts.length) {
+    issues.push(
+      l10n.t(
+        "Patch conflicts in: {0}",
+        conflicts.map(status => status.path).join(", ")
+      )
+    );
+  }
+  if (issues.length) {
+    window.showWarningMessage(issues.join("\n"));
+    return;
+  }
+  const reason = noEffectReason(parsed, hunkCount);
+  if (reason === "alreadyApplied" || reason === "nothing") {
+    window.showInformationMessage(
+      reason === "alreadyApplied"
+        ? l10n.t("Patch has already been applied; nothing to do.")
+        : l10n.t("Patch contains no applicable changes.")
+    );
+    return;
+  }
+  window.showInformationMessage(
+    l10n.t("Patch applied: {0} file(s) affected", parsed.statuses.length)
+  );
 }

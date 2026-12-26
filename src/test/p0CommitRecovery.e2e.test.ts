@@ -229,6 +229,8 @@ suite("P0 out-of-date commit recovery against a working copy", () => {
   });
 
   setup(() => {
+    // 各用例共用工作副本，不要把上一个失败场景保留的草稿带入下一次提交。
+    repository.inputBox.value = "";
     restoreMessages();
     stubMessages();
   });
@@ -275,11 +277,12 @@ suite("P0 out-of-date commit recovery against a working copy", () => {
     );
     assert.deepStrictEqual(warnings[0].items, [
       l10n.t("Update and Retry"),
-      l10n.t("Update Only"),
-      l10n.t("Cancel")
+      l10n.t("Update Only")
     ]);
     assert.deepStrictEqual(errors, []);
-    assert.deepStrictEqual(infos, [`1 file commited: revision ${head}.`]);
+    assert.deepStrictEqual(infos, [
+      l10n.t("1 path committed: revision {0}.", String(head))
+    ]);
     assert.strictEqual(runMain("status", rel).trim(), "");
     assert.strictEqual(
       fileRevision(mainDir, rel),

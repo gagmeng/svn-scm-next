@@ -1,7 +1,7 @@
 import * as path from "path";
 import * as cp from "child_process";
 import * as tmp from "tmp";
-import { Uri, workspace } from "vscode";
+import { l10n, Uri, workspace } from "vscode";
 import {
   ConstructorPolicy,
   ICpOptions,
@@ -100,7 +100,7 @@ function encodeUrlString(rawUrl: string): string {
  * decoded by VS Code, so segments are encoded without decoding again (a file
  * name containing a literal `%20` stays `%2520`).
  */
-function encodeUriAsUrl(uri: Uri): string {
+export function encodeUriAsUrl(uri: Uri): string {
   const prefix = `${uri.scheme}://${uri.authority}`;
   // `Uri.parse` splits a raw `#` or `?` in a file name off as fragment/query.
   // `SvnRI.remoteFullPath` is built by concatenating a repository root with
@@ -254,10 +254,12 @@ export class Repository {
 
     file = path.relative(this.workspaceRoot, file);
 
-    if (file === "") {
-      file = ".";
+    if (file === "") return ".";
+    // -q 等文件名会被解析成选项，丢失唯一目标时 SVN 还会默认操作当前目录。
+    // exec 会在目标后追加通用参数，因此不能在此插入选项结束符 --。
+    if (file.startsWith("-") || file.startsWith(`^${path.sep}`)) {
+      file = `.${path.sep}${file}`;
     }
-
     return fixPegRevision(file);
   }
 
@@ -384,7 +386,8 @@ export class Repository {
   ): Promise<ISvnInfo> {
     let cacheKey = file;
     if (file) {
-      if (!isUrl) {
+      // ^/ 是 SVN 相对仓库 URL，Windows 也必须保留正斜杠。
+      if (!isUrl && !file.startsWith("^/")) {
         file = fixPathSeparator(file);
       }
       cacheKey = file;
@@ -1144,27 +1147,20 @@ export class Repository {
       // revision for the rest of the session.
       this.resetInfoCache();
 
-      const matches = result.stdout.match(/Committed revision (.*)\./i);
-      if (matches && matches[0]) {
-        const sendedFiles = (
-          result.stdout.match(/(Sending|Adding|Deleting)\s+/g) || []
-        ).length;
-
-        const filesMessage = `${sendedFiles} ${
-          sendedFiles === 1 ? "file" : "files"
-        } commited`;
-
-        await runPostHook(
-          "commit",
-          files,
-          this.workspaceRoot,
-          this.svn.svnPath
-        );
-        return `${filesMessage}: revision ${matches[1]}.`;
-      }
-
       await runPostHook("commit", files, this.workspaceRoot, this.svn.svnPath);
-      return result.stdout;
+      const revision = result.stdout.match(
+        /^Committed revision (\d+)\./im
+      )?.[1];
+      if (!revision) return result.stdout;
+
+      // 统计 SVN 实际报出的路径（包括目录和替换），不把选中数当作提交结果。
+      const count =
+        result.stdout.match(/^(?:Sending|Adding|Deleting|Replacing)[ \t]+/gm)
+          ?.length ?? 0;
+      if (!count) return l10n.t("Committed revision {0}.", revision);
+      return count === 1
+        ? l10n.t("1 path committed: revision {0}.", revision)
+        : l10n.t("{0} paths committed: revision {1}.", count, revision);
     } finally {
       // Always clean up the temp file, even when svn commit fails: a leftover
       // file in %TEMP% would accumulate over failed commits.
@@ -1478,8 +1474,10 @@ export class Repository {
   public async update(
     ignoreExternals: boolean = true,
     signal?: AbortSignal,
-    paths?: string[]
+    paths?: string[],
+    depth?: "empty"
   ): Promise<string> {
+    if (paths && !paths.length) return "";
     const absolutePaths =
       paths && paths.length > 0
         ? paths.map(p => path.resolve(this.workspaceRoot, p))
@@ -1493,8 +1491,10 @@ export class Repository {
       this.svn.svnPath
     );
     const args = ["update"];
+    // --parents 只补齐尚未检出的祖先；不递归更新目录中的其他传入变更。
+    if (depth === "empty") args.push("--depth", depth, "--parents");
 
-    if (ignoreExternals) {
+    if (ignoreExternals || depth === "empty") {
       args.push("--ignore-externals");
     }
 
@@ -1517,21 +1517,6 @@ export class Repository {
       this.workspaceRoot,
       this.svn.svnPath
     );
-
-    const message = result.stdout.trim().split(/\r?\n/).pop();
-
-    if (message) {
-      return message;
-    }
-    return result.stdout;
-  }
-
-  public async pullIncomingChange(path: string): Promise<string> {
-    const args = ["update", path];
-
-    const result = await this.exec(args);
-
-    this.resetInfoCache();
 
     const message = result.stdout.trim().split(/\r?\n/).pop();
 
@@ -1604,22 +1589,36 @@ export class Repository {
     }
   }
 
-  /**
-   * Write a versioned property (`svn propset`). The value travels as one argv
-   * entry — no shell involved — so embedded newlines and glob characters in
-   * ignore patterns are safe.
-   */
   public async propset(
     propName: string,
     value: string,
     target: string
   ): Promise<void> {
-    await this.exec([
-      "propset",
-      propName,
-      value,
-      this.removeAbsolutePath(target)
-    ]);
+    const file = this.removeAbsolutePath(target);
+    if (!value.startsWith("-")) {
+      await this.exec(["propset", propName, value, file]);
+      return;
+    }
+    // 保留的第一条外链可能以 -r42 开头，SVN 会将其解析成选项。
+    // exec 还会追加全局选项，不能在属性值前直接放置 --。
+    const input = tmp.fileSync({
+      prefix: "svn-prop-",
+      discardDescriptor: true
+    });
+    try {
+      await writeFile(input.name, value, "utf-8");
+      await this.exec([
+        "propset",
+        propName,
+        "-F",
+        input.name,
+        "--encoding",
+        "UTF-8",
+        file
+      ]);
+    } finally {
+      input.removeCallback();
+    }
   }
 
   /** Remove a versioned property entirely (`svn propdel`). */
@@ -1867,7 +1866,7 @@ export class Repository {
 
     if (target !== undefined) {
       args.push(
-        fixPegRevision(target instanceof Uri ? target.toString(true) : target)
+        fixPegRevision(target instanceof Uri ? encodeUriAsUrl(target) : target)
       );
     }
     const result = await this.exec(args, { signal });
@@ -1946,7 +1945,9 @@ export class Repository {
     const args = ["diff", "-r", `${from}:${to}`, "--internal-diff"];
 
     if (target !== undefined) {
-      args.push(target instanceof Uri ? target.toString(true) : target);
+      args.push(
+        fixPegRevision(target instanceof Uri ? encodeUriAsUrl(target) : target)
+      );
     }
 
     const result = await this.exec(args);
@@ -1978,7 +1979,7 @@ export class Repository {
       "-U0",
       "--internal-diff",
       "--ignore-properties",
-      target instanceof Uri ? target.toString(true) : target
+      fixPegRevision(target instanceof Uri ? encodeUriAsUrl(target) : target)
     ]);
 
     return result.stdout;

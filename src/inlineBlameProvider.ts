@@ -42,6 +42,7 @@ export class InlineBlameProvider implements Disposable {
   private _lineMap = new Map<string, number[]>();
   private _decorationType: TextEditorDecorationType;
   private _debounceTimer: NodeJS.Timeout | undefined;
+  private _disposed = false;
   private _sourceControlManager: SourceControlManager;
   /** Commit messages keyed by repository root + revision. */
   private _messageCache = new Map<string, string>();
@@ -202,13 +203,14 @@ export class InlineBlameProvider implements Disposable {
     (async () => {
       try {
         await this._sourceControlManager.isInitialized;
+        if (this._disposed) return;
         const repository = this._sourceControlManager.getRepository(doc.uri);
         if (!repository) {
           this._failed.add(fsPath);
           return;
         }
         const blameData = await repository.blame(doc.uri);
-        if ((this._generation.get(fsPath) ?? 0) !== gen) {
+        if (this._disposed || (this._generation.get(fsPath) ?? 0) !== gen) {
           // Saved mid-flight — the data describes pre-save line numbers.
           return;
         }
@@ -224,7 +226,7 @@ export class InlineBlameProvider implements Disposable {
         this._failed.add(fsPath);
       } finally {
         this._pending.delete(fsPath);
-        if ((this._generation.get(fsPath) ?? 0) !== gen) {
+        if (!this._disposed && (this._generation.get(fsPath) ?? 0) !== gen) {
           // The save-time ensureBlame() was short-circuited by this very
           // in-flight fetch; re-trigger now that the slot is free.
           this._failed.delete(fsPath);
@@ -288,7 +290,8 @@ export class InlineBlameProvider implements Disposable {
         }
       }
 
-      // Re-render so the message appears without waiting for the cursor to move.
+      // 日志查询结束时，行内装饰和状态栏可能已被释放，不能再绘制。
+      if (this._disposed) return;
       for (const visible of window.visibleTextEditors) {
         if (visible.document.uri.fsPath === fsPath) {
           this.updateDecoration(visible, visible === window.activeTextEditor);
@@ -454,6 +457,8 @@ export class InlineBlameProvider implements Disposable {
   }
 
   public dispose(): void {
+    if (this._disposed) return;
+    this._disposed = true;
     if (this._debounceTimer) {
       clearTimeout(this._debounceTimer);
     }

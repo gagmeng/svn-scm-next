@@ -97,6 +97,7 @@ export function isPatchFullyApplied(
 ): boolean {
   return (
     hunkCount > 0 &&
+    parsed.skipped.length === 0 &&
     parsed.alreadyAppliedCount >= hunkCount &&
     parsed.statuses.length > 0 &&
     parsed.statuses.every(status => /^G+$/.test(status.status))
