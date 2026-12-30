@@ -2,7 +2,11 @@ import * as fs from "fs";
 import * as path from "path";
 import { Uri, Webview } from "vscode";
 
-type ScriptName = "path-highlight" | "commit-message" | "log-table";
+type ScriptName =
+  | "path-highlight"
+  | "commit-message"
+  | "log-table"
+  | "ai-settings";
 const scripts = new Map<ScriptName, string>();
 
 // tsc 与 Webpack 都把本模块放在扩展的 out 根目录。
@@ -22,7 +26,7 @@ export function webviewScript(name: ScriptName): string {
 
 export function stylesheet(
   view: Webview,
-  name: "commit-message" | "log-table"
+  name: "commit-message" | "log-table" | "ai-settings"
 ): string {
   const file = Uri.file(path.join(__dirname, "..", "css", `${name}.css`));
   return view.asWebviewUri(file).toString();

@@ -249,13 +249,17 @@ suite("提交路径与暂存选择", () => {
       workspaceRoot: lookup.root,
       stagedUris,
       stagedChanges: { resourceStates },
-      async commitFiles(_message: string, paths: string[]) {
+      async commitFiles(
+        _message: string,
+        paths: string[],
+        onCommitted: () => void
+      ) {
         assert.deepStrictEqual(paths, collectCommitPaths(lookup, [first]));
         if (failed) throw new Error("failed");
+        onCommitted();
         return "OK";
       },
-      saveStagedUris() {},
-      async updateModelState() {}
+      saveStagedUris() {}
     };
     const group = stagedCommit(repo as unknown as Repository);
     resourceStates.push(second);

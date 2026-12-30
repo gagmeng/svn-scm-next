@@ -2,7 +2,7 @@
   "name": "svn-scm-next",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "2.29.0",
+  "version": "2.30.0",
   "publisher": "gagmeng",
   "engines": {
     "vscode": "^1.120.0"
@@ -215,6 +215,12 @@
         "command": "svn.selectAIModel",
         "title": "%command.svn.selectAIModel.title%",
         "category": "SVN"
+      },
+      {
+        "command": "svn.configureAIModels",
+        "title": "%command.svn.configureAIModels.title%",
+        "category": "SVN",
+        "icon": "$(sliders)"
       },
       {
         "command": "svn.stage",
@@ -1078,6 +1084,11 @@
           "when": "config.svn.enabled && config.svn.ai.enabled && scmProvider == svn"
         },
         {
+          "command": "svn.configureAIModels",
+          "group": "1_message@2",
+          "when": "config.svn.enabled && config.svn.ai.enabled && scmProvider == svn"
+        },
+        {
           "command": "svn.refresh",
           "group": "navigation@2",
           "when": "config.svn.enabled && scmProvider == svn"
@@ -1471,6 +1482,14 @@
           ],
           "description": "%configuration.svn.ai.model.description%",
           "default": null
+        },
+        "svn.ai.customModels": {
+          "type": "array",
+          "description": "%configuration.svn.ai.customModels.description%",
+          "default": [],
+          "items": {
+            "type": "object"
+          }
         },
         "svn.ai.prompt": {
           "type": [

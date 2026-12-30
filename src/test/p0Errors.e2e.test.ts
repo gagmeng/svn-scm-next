@@ -66,6 +66,27 @@ suite("P0 timeouts and error UI against a working copy", () => {
   let repository: Repository;
   let runSvn: (...args: string[]) => string;
   let youngest: () => string;
+  let hookFile: string;
+
+  function installHook(kind: "reject" | "delay") {
+    const reject = kind === "reject";
+    if (process.platform === "win32") {
+      fs.writeFileSync(
+        hookFile,
+        reject
+          ? "@echo off\r\necho blocked by policy hook 1>&2\r\nexit /b 1\r\n"
+          : "@echo off\r\nping -n 8 127.0.0.1 >nul\r\nexit /b 0\r\n"
+      );
+    } else {
+      fs.writeFileSync(
+        hookFile,
+        reject
+          ? "#!/bin/sh\necho 'blocked by policy hook' >&2\nexit 1\n"
+          : "#!/bin/sh\nexec /bin/sleep 8\n"
+      );
+      fs.chmodSync(hookFile, 0o755);
+    }
+  }
 
   const originalWarn = window.showWarningMessage;
   const originalInfo = window.showInformationMessage;
@@ -186,6 +207,11 @@ suite("P0 timeouts and error UI against a working copy", () => {
     await testUtil.activeExtension();
 
     repoUri = await testUtil.createRepoServer();
+    hookFile = path.join(
+      repoUri.fsPath,
+      "hooks",
+      process.platform === "win32" ? "pre-commit.bat" : "pre-commit"
+    );
     await testUtil.createStandardLayout(testUtil.getSvnUrl(repoUri));
     const checkout = await testUtil.createRepoCheckout(
       testUtil.getSvnUrl(repoUri) + "/trunk"
@@ -216,7 +242,6 @@ suite("P0 timeouts and error UI against a working copy", () => {
 
   suiteTeardown(() => {
     restoreMessages();
-    const hookFile = path.join(repoUri.fsPath, "hooks", "pre-commit.bat");
     try {
       if (fs.existsSync(hookFile)) {
         fs.unlinkSync(hookFile);
@@ -238,11 +263,7 @@ suite("P0 timeouts and error UI against a working copy", () => {
     this.retries(0);
     const rel = "hooked.txt";
     const target = Uri.file(path.join(checkoutDir, rel));
-    const hookFile = path.join(repoUri.fsPath, "hooks", "pre-commit.bat");
-    fs.writeFileSync(
-      hookFile,
-      "@echo off\r\necho blocked by policy hook 1>&2\r\nexit /b 1\r\n"
-    );
+    installHook("reject");
     const before = youngest();
     fs.writeFileSync(path.join(checkoutDir, rel), "hooked 2\n");
 
@@ -274,13 +295,9 @@ suite("P0 timeouts and error UI against a working copy", () => {
     this.retries(0);
     const rel = "timed.txt";
     const target = Uri.file(path.join(checkoutDir, rel));
-    const hookFile = path.join(repoUri.fsPath, "hooks", "pre-commit.bat");
     // Hold the commit open inside the server hook so the 1 ms timeout kills
     // the client mid-transaction instead of racing a fast local commit.
-    fs.writeFileSync(
-      hookFile,
-      "@echo off\r\nping -n 8 127.0.0.1 >nul\r\nexit /b 0\r\n"
-    );
+    installHook("delay");
     const before = youngest();
     fs.writeFileSync(path.join(checkoutDir, rel), "timed 2\n");
 

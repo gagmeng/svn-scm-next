@@ -16,16 +16,44 @@ import {
   window,
   workspace
 } from "vscode";
-import { ISvnLogEntry } from "./common/types";
+import { ISvnLogEntry, Operation } from "./common/types";
 import { SourceControlManager } from "./source_control_manager";
 import { tempSvnFs } from "./temp_svn_fs";
 import { dispose } from "./util";
+import { isUnsupportedApiProposal } from "./helpers/optionalApi";
+import {
+  registerTimelineCompat,
+  TimelineApiMode,
+  TimelineRegistrationResult
+} from "./helpers/timelineCompat";
 import {
   getCommitToolTip,
   getLimit,
   getCommitDescription,
   getCommitLabel
 } from "./historyView/common";
+
+/** 会改变文件历史或服务端新修订的操作。 */
+const HISTORY_OPERATIONS = new Set<Operation>([
+  Operation.Commit,
+  Operation.Update,
+  Operation.SwitchBranch,
+  Operation.Merge
+]);
+
+export interface TimelineRegistrationState {
+  mode: TimelineApiMode | "unsupported";
+  registered: boolean;
+}
+
+let currentRegistration: TimelineRegistrationState | undefined;
+
+/** 测试用：记录最近一次真实宿主注册结果，不暴露给 VS Code 命令面板。 */
+export function getTimelineRegistrationStateForTest():
+  | TimelineRegistrationState
+  | undefined {
+  return currentRegistration;
+}
 
 class SvnTimelineItem extends TimelineItem {
   constructor(
@@ -57,10 +85,46 @@ export class SvnTimelineProvider implements Disposable {
   readonly onDidChange: Event<TimelineChangeEvent | undefined> =
     this._onDidChange.event;
 
+  /** 稳定 API（VS Code 1.150+）的变更事件：Uri / Uri[] 或 undefined（全部）。 */
+  private _onDidChangeTimeline = new EventEmitter<Uri | Uri[] | undefined>();
+  readonly onDidChangeTimeline: Event<Uri | Uri[] | undefined> =
+    this._onDidChangeTimeline.event;
+
   private _disposables: Disposable[] = [];
   private _providerDisposable: Disposable | undefined;
+  private _repositoryListeners = new Map<
+    SourceControlManager["repositories"][number],
+    Disposable
+  >();
+  private _disposed = false;
 
-  constructor(private sourceControlManager: SourceControlManager) {
+  constructor(
+    private sourceControlManager: SourceControlManager,
+    registerWithHost = true
+  ) {
+    if (registerWithHost) {
+      this.registerCommands();
+    }
+
+    for (const repository of this.sourceControlManager.repositories) {
+      this.watchRepository(repository);
+    }
+    this._disposables.push(
+      this.sourceControlManager.onDidOpenRepository(repository =>
+        this.watchRepository(repository)
+      ),
+      this.sourceControlManager.onDidCloseRepository(repository => {
+        this.unwatchRepository(repository);
+        this.notifyChanged();
+      })
+    );
+
+    if (registerWithHost) {
+      this.ensureProviderRegistration();
+    }
+  }
+
+  private registerCommands() {
     this._disposables.push(
       commands.registerCommand(
         "svn.timeline.openDiff",
@@ -142,22 +206,90 @@ export class SvnTimelineProvider implements Disposable {
         }
       )
     );
+  }
 
-    this.ensureProviderRegistration();
+  private watchRepository(
+    repository: SourceControlManager["repositories"][number]
+  ): void {
+    if (this._disposed || this._repositoryListeners.has(repository)) return;
+    this._repositoryListeners.set(
+      repository,
+      repository.onDidRunOperation(operation => {
+        if (HISTORY_OPERATIONS.has(operation)) this.notifyChanged();
+      })
+    );
+  }
+
+  private unwatchRepository(
+    repository: SourceControlManager["repositories"][number]
+  ): void {
+    this._repositoryListeners.get(repository)?.dispose();
+    this._repositoryListeners.delete(repository);
+  }
+
+  /** 通知两种宿主签名各自的订阅者；没有打开工作副本时不需要刷新。 */
+  private notifyChanged(uri?: Uri): void {
+    if (this._disposed) return;
+    this._onDidChangeTimeline.fire(uri);
+    this._onDidChange.fire({ uri, reset: true });
   }
 
   private ensureProviderRegistration() {
-    if (this._providerDisposable === undefined) {
-      this._providerDisposable = workspace.registerTimelineProvider(
-        ["file"],
-        this
-      );
+    if (this._providerDisposable !== undefined) return;
+    const legacyProvider = {
+      id: this.id,
+      label: this.label,
+      onDidChange: this.onDidChange,
+      provideTimeline: (
+        uri: Uri,
+        options: TimelineOptions,
+        token: CancellationToken
+      ) => this.provideSvnTimeline(uri, options, token)
+    };
+    const stableProvider = {
+      onDidChangeTimeline: this.onDidChangeTimeline,
+      provideTimeline: (
+        uri: Uri,
+        options: TimelineOptions,
+        token: CancellationToken
+      ) => this.provideSvnTimeline(uri, options, token)
+    };
+    // 真实注册错误（如重复 id）继续抛出，由扩展入口记录；宿主不支持则静默降级。
+    const result: TimelineRegistrationResult = registerTimelineCompat(
+      workspace.registerTimelineProvider,
+      workspace,
+      this.id,
+      this.label,
+      ["file"],
+      legacyProvider,
+      stableProvider,
+      error => isUnsupportedApiProposal(error, "timeline")
+    );
+    currentRegistration = {
+      mode: result.mode,
+      registered: result.registered
+    };
+    if (result.registered && result.disposable) {
+      this._providerDisposable = result.disposable as Disposable;
       this._disposables.push(this._providerDisposable);
+    } else if (!result.registered) {
+      // 1.120 及更早宿主仍把时间线放在提案 API 中，正式安装不开放；
+      // 这不是实现错误，不记录异常堆栈，也不影响其他功能。
+      console.info(
+        "SVN: timeline API is unavailable in this host; SVN timeline integration is disabled."
+      );
     }
   }
 
   public dispose() {
+    this._disposed = true;
+    for (const listener of this._repositoryListeners.values()) {
+      listener.dispose();
+    }
+    this._repositoryListeners.clear();
     dispose(this._disposables);
+    this._onDidChange.dispose();
+    this._onDidChangeTimeline.dispose();
   }
 
   private getFileName(uri: Uri): string {
@@ -300,9 +432,12 @@ export class SvnTimelineProvider implements Disposable {
       }
     }
 
+    // 稳定 API 读取顶层 cursor；旧提案 API 读取 paging.cursor。同时返回两种
+    // 形状，注册时按宿主实际调用签名只消费其中一种。
     return {
       items,
+      cursor,
       paging: { cursor }
-    };
+    } as unknown as Timeline;
   }
 }

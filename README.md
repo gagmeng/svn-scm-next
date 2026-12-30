@@ -4,7 +4,7 @@
 
 ## Documentation
 
-- **[用户使用指南 / User Guide (Chinese)](docs/%E7%94%A8%E6%88%B7%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md)** — an illustrated walkthrough of the current source, with screenshots from a real VS Code 1.120.0 host and a local SVN repository. The guide matches the published 2.29.0 release and keeps 2.28.0 screenshots for before/after comparison. Covers the SCM panel, staging area, changelists, branches & merges, checkout, patches, log table, incoming changes, blame, locks, property editing, conflict handling, AI features, settings export/import, and known limitations.
+- **[用户使用指南 / User Guide (Chinese)](docs/%E7%94%A8%E6%88%B7%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md)** — an illustrated walkthrough of the current source, with screenshots from a real VS Code 1.120.0 host and a local SVN repository. The guide matches the published 2.30.0 release and keeps 2.28.0 screenshots for before/after comparison. Covers the SCM panel, staging area, changelists, branches & merges, checkout, patches, log table, incoming changes, blame, locks, property editing, conflict handling, AI features, settings export/import, and known limitations.
 
 ## What's Different
 
@@ -62,14 +62,15 @@ Full Chinese (zh-cn) translation support for all settings and commands. VSCode w
 
 ### 4. AI Commit Message Generation
 
-Generate commit messages using AI (GitHub Copilot or other VS Code Language Model providers). With AI enabled, open the SCM **More Actions** menu or run `SVN: Generate Commit Message (AI)` from the command palette.
+Generate commit messages using AI (GitHub Copilot, other VS Code Language Model providers, or a custom model service configured in the extension). With AI enabled, open the SCM **More Actions** menu or run `SVN: Generate Commit Message (AI)` from the command palette.
 
 **Settings:**
 
 | Setting | Description |
 |---|---|
-| `svn.ai.enabled` | Enable/disable AI commit message generation (default: `true`) |
-| `svn.ai.model` | Model selection, either the exact model `id` written by `SVN: Select AI Model` or the `vendor/family` form (e.g., `copilot/gpt-4o`). Leave empty for auto-select. |
+| `svn.ai.enabled` | Enable/disable AI commit message generation and the Configure AI Models entry (default: `true`) |
+| `svn.ai.model` | Model selection: the exact built-in model `id` written by `SVN: Select AI Model`, the `vendor/family` form (e.g., `copilot/gpt-4o`), or `custom:<id>` for a custom model. Leave empty for auto-select. |
+| `svn.ai.customModels` | Custom model definitions (address, protocol, API key, model id, icon, options). Prefer editing through `SVN: Configure AI Models`; stored in user settings. |
 | `svn.ai.prompt` | Custom prompt template. Use `{diff}` for diff content, `{language}` for VS Code locale and optionally `{history}` for the style-examples section. |
 | `svn.ai.useHistoryStyle` | Feed recent commit messages into the prompt so the generated message matches the repository's writing style (default: `true`) |
 | `svn.ai.historyCount` | How many recent commit messages are used as style examples (default: `10`, `0` disables) |
@@ -77,7 +78,8 @@ Generate commit messages using AI (GitHub Copilot or other VS Code Language Mode
 **Commands:**
 
 - `SVN: Generate Commit Message (AI)` — Generate and fill commit message. On failure a Retry button regenerates; re-running the command regenerates a message you are not happy with.
-- `SVN: Select AI Model` — Choose which language model to use
+- `SVN: Select AI Model` — Choose which language model to use (built-in or custom).
+- `SVN: Configure AI Models` — Open the visual AI Models panel: add, edit, test, duplicate or delete custom models (OpenAI-compatible Responses / Chat Completions or Anthropic Messages), with presets for Zhipu GLM, Kimi (Moonshot), DeepSeek, Volcengine Ark and MiniMax, SVG-only icons, failover chains (up to 4 hops before any text is returned), context/output token limits, reasoning/thinking effort, custom headers and extra parameters.
 
 ### 5. Staging Area (Virtual Changelist)
 

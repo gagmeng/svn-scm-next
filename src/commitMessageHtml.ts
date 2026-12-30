@@ -58,17 +58,18 @@ function renderGroup(
 function renderPathFinder(): string {
   const icon = (d: string) =>
     `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="${d}"/></svg>`;
-  const button = (id: string, label: string, d: string) =>
-    `<button type="button" class="quiet" id="${id}" title="${esc(label)}" aria-label="${esc(label)}">${icon(d)}</button>`;
+  const button = (id: string, label: string, svg: string, disabled = false) =>
+    `<button type="button" class="quiet" id="${id}" title="${esc(label)}" aria-label="${esc(label)}"${disabled ? " disabled" : ""}>${svg}</button>`;
   return `<div id="pathFinder">
     <button type="button" class="quiet" id="locatePaths" aria-controls="locator" aria-expanded="false">${icon("M11 6.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0M10 10l4 4")}${esc(l10n.t("Find paths"))}</button>
     <div id="locator" hidden>
       <input id="pathQuery" aria-label="${esc(l10n.t("Find in all commit paths"))}" placeholder="${esc(l10n.t("File name or folder"))}" autocomplete="off" spellcheck="false">
       <div class="group">
         <span id="locCount" class="status" role="status" data-match="${esc(l10n.t("Match {0} of {1}"))}"></span>
-        ${button("locPrev", l10n.t("Previous match (Shift+Enter)"), "M3 10l5-5 5 5")}
-        ${button("locNext", l10n.t("Next match (Enter)"), "M3 6l5 5 5-5")}
-        ${button("locClose", l10n.t("Close find (Esc)"), "M3 3l10 10M3 13 13 3")}
+        ${button("locPrev", l10n.t("Previous match (Shift+Enter)"), icon("M3 10l5-5 5 5"))}
+        ${button("locNext", l10n.t("Next match (Enter)"), icon("M3 6l5 5 5-5"))}
+        ${button("locPreview", l10n.t("Preview current match"), diffIcon, true)}
+        ${button("locClose", l10n.t("Close find (Esc)"), icon("M3 3l10 10M3 13 13 3"))}
       </div>
     </div>
   </div>`;

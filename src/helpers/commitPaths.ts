@@ -140,25 +140,18 @@ export function selectedCommit(
 export function stagedCommit(repository: Repository): PlannedCommit {
   const selected = [...repository.stagedChanges.resourceStates];
   const group = selectedCommit(repository, selected);
+  const clearSnapshot = () => {
+    let changed = false;
+    for (const state of selected) {
+      const key = repository.normalizeStageKey(state.resourceUri.fsPath);
+      if (repository.stagedUris.delete(key)) changed = true;
+    }
+    if (changed) repository.saveStagedUris();
+  };
   return {
     ...group,
     staged: true,
-    async commit(message: string) {
-      const result = await group.commit(message);
-      // 空输出表示没有生成修订，不主动移除可能仍有改动的暂存项。
-      if (!result.trim()) return result;
-      let changed = false;
-      for (const state of selected) {
-        const key = repository.normalizeStageKey(state.resourceUri.fsPath);
-        if (repository.stagedUris.delete(key)) {
-          changed = true;
-        }
-      }
-      if (changed) {
-        repository.saveStagedUris();
-        await repository.updateModelState();
-      }
-      return result;
-    }
+    commit: message =>
+      repository.commitFiles(message, [...group.paths], clearSnapshot)
   };
 }

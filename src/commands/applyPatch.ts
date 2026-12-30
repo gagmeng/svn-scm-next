@@ -2,7 +2,9 @@ import * as path from "path";
 import { promises as fs } from "original-fs";
 import * as tmp from "tmp";
 import { l10n, window } from "vscode";
+import { Status } from "../common/types";
 import { isDescendant } from "../util";
+import { isChangedStatus } from "../helpers/explorerTargets";
 import {
   countPatchHunks,
   isPatchFullyApplied,
@@ -36,32 +38,54 @@ function noEffectReason(
   return undefined;
 }
 
-/** SVN 1.9 对纯追加重放可能只返回 G。只有目标的完整差异逐字节匹配才自动跳过。 */
+/** 只核对预检报告的目标，不能把整个工作副本或其他目录交给 diff。 */
+async function patchTargets(root: string, files: string[], filesOnly: boolean) {
+  const realRoot = await fs.realpath(root);
+  const paths: string[] = [];
+  for (const file of new Set(files)) {
+    const target = path.resolve(root, file);
+    const relative = path.relative(root, target);
+    if (
+      !relative ||
+      relative.startsWith("-") ||
+      !isDescendant(root, target) ||
+      !isDescendant(realRoot, await fs.realpath(target)) ||
+      (filesOnly && !(await fs.lstat(target)).isFile())
+    )
+      return undefined;
+    paths.push(target);
+  }
+  return paths;
+}
+
+/** U 只说明补丁可应用，不能证明目标没有其他本地修改。 */
+async function localPatchState(repository: Repository, files: string[]) {
+  try {
+    const targets = await patchTargets(repository.workspaceRoot, files, false);
+    if (!targets?.length) return "unknown";
+    const statuses = await repository.getStatusForPaths(targets, "empty");
+    if (statuses.some(isChangedStatus)) return "modified";
+    // 非受控、外部或不完整的条目不属于可确认干净的版本化目标。
+    return statuses.every(
+      s => s.status === Status.NORMAL || s.status === Status.NONE
+    )
+      ? "clean"
+      : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** 纯追加重放可能没有已应用提示。只有完整差异逐字节匹配才自动跳过。 */
 export async function matchesWorkingCopyPatch(
   repository: Pick<Repository, "workspaceRoot" | "patchBuffer">,
   files: string[],
   patch: Buffer
 ): Promise<boolean> {
   if (!files.length || !patch.length) return false;
-  const root = repository.workspaceRoot;
   try {
-    const realRoot = await fs.realpath(root);
-    const paths: string[] = [];
-    for (const file of files) {
-      const target = path.resolve(root, file);
-      const relative = path.relative(root, target);
-      // 路径来自预览输出；不允许退化为整仓 diff、选项或越界读取。
-      if (
-        !relative ||
-        relative.startsWith("-") ||
-        !isDescendant(root, target) ||
-        !isDescendant(realRoot, await fs.realpath(target)) ||
-        !(await fs.lstat(target)).isFile()
-      )
-        return false;
-      paths.push(target);
-    }
-    return patch.equals(await repository.patchBuffer(paths));
+    const paths = await patchTargets(repository.workspaceRoot, files, true);
+    return !!paths && patch.equals(await repository.patchBuffer(paths));
   } catch {
     // 无法比较不代表补丁未应用，交给用户明确确认。
     return false;
@@ -106,11 +130,22 @@ export class ApplyPatch extends Command {
       const hunkCount = countPatchHunks(patch.toString("utf8"));
       const affectedFiles = statuses.map(status => status.path);
       let reason = noEffectReason(parsed, hunkCount);
+      const merged =
+        parsed.alreadyApplied || statuses.some(s => s.status.includes("G"));
+      const updates = statuses.filter(s => s.status.includes("U"));
+      const local =
+        !reason && !merged && !conflicts.length && updates.length
+          ? await localPatchState(
+              repository,
+              updates.map(s => s.path)
+            )
+          : undefined;
       if (
         !reason &&
+        (merged || local === "modified") &&
         hunkCount > 0 &&
         !parsed.skipped.length &&
-        statuses.every(s => s.status === "G") &&
+        statuses.every(s => /^[UG]+$/.test(s.status)) &&
         (await matchesWorkingCopyPatch(repository, affectedFiles, patch))
       ) {
         reason = "alreadyApplied";
@@ -158,7 +193,14 @@ export class ApplyPatch extends Command {
           )
         );
       }
-      if (parsed.alreadyApplied || statuses.some(s => s.status.includes("G"))) {
+      if (local === "unknown") {
+        warnings.push(
+          l10n.t(
+            "Could not verify local changes for these patch targets: {0}",
+            detail
+          )
+        );
+      } else if (merged || local === "modified") {
         warnings.push(
           l10n.t(
             "Some changes may already be present. Applying again could duplicate content. Review these files before continuing: {0}",

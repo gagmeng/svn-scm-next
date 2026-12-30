@@ -799,6 +799,10 @@
     let compact = sidebar || Boolean(narrow?.matches);
     let collapsed = false;
     let listScroll = 0;
+    // Chromium 在 display:none 后把滚动容器的位置归零；极矮侧栏的滚动容器是
+    // #files，其余情况是 #filesBody。离开文件页时按修订/来源记下位置，回来时
+    // 若选中的仍是同一路径则恢复，避免重新进入后首匹配或已选行被滚到视口外。
+    let fileScroll = undefined;
     document.body.classList.toggle("compact-layout", compact);
 
     // 侧栏只在请求详情时切换整页；宽编辑器保留用户设置的分区高度和折叠状态。
@@ -806,11 +810,32 @@
       const hasSelection = selectedRevision !== undefined;
       const wasInFiles = document.body.classList.contains("show-files");
       const inFiles = compact && show && hasSelection;
+      const wasVisible = !el.files.hidden;
+      const visible = hasSelection && (compact ? inFiles : !collapsed);
+      // 必须在移除 show-files 前记录：布局一旦切换，极矮侧栏的 #files
+      // 不再承担滚动，浏览器会立刻把 scrollTop 夹到布局重置后的值。
+      if (wasVisible && !visible && selectedPath !== undefined) {
+        fileScroll = {
+          path: selectedPath,
+          revision: selectedRevision,
+          key: state.activeKey,
+          top: fileScroller().scrollTop
+        };
+      }
       if (inFiles && !wasInFiles) listScroll = el.commits.scrollTop;
       document.body.classList.toggle("show-files", inFiles);
       if (!inFiles && wasInFiles) el.commits.scrollTop = listScroll;
-      const visible = hasSelection && (compact ? inFiles : !collapsed);
       el.files.hidden = !visible;
+      if (
+        !wasVisible &&
+        visible &&
+        fileScroll &&
+        fileScroll.path === selectedPath &&
+        fileScroll.revision === selectedRevision &&
+        fileScroll.key === state.activeKey
+      ) {
+        fileScroller().scrollTop = fileScroll.top;
+      }
       el.divider.hidden = !visible || compact;
       el.switchPane.setAttribute("aria-expanded", String(visible));
       const count = (state.paths[selectedRevision] || []).length;
@@ -1430,8 +1455,8 @@
      * context menu was unaffected, which is why the two paths disagreed.
      */
     function selectRevision(revision) {
+      if (revision !== selectedRevision) selectedPath = undefined;
       selectedRevision = revision;
-      selectedPath = undefined;
       applyCommitSelection();
       renderFiles();
     }
@@ -2025,7 +2050,13 @@
     el.commits.addEventListener("keydown", event => navigate(event,false));
     el.filesBody.addEventListener("keydown", event => navigate(event,true));
     el.filesBody.addEventListener("focus", () => {
-      if (!selectedPath && el.filesBody.querySelector(".file-row")) selectPath(el.filesBody.querySelector(".file-row").dataset.path);
+      // 鼠标按下也会触发 focus，此时滚动会把正要点击的行移走。
+      if (selectedPath || el.filesBody.querySelector(".file-row:active")) return;
+      const match = el.filesBody.querySelector(".file-row.path-match");
+      const row = match || el.filesBody.querySelector(".file-row");
+      if (!row) return;
+      selectPath(row.dataset.path);
+      match?.scrollIntoView?.({ block: "nearest" });
     });
 
     window.addEventListener("message", function (event) {

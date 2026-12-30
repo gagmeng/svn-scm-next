@@ -50,6 +50,7 @@ import { StatusBarCommands } from "./statusbar/statusBarCommands";
 import { operationTitle } from "./statusbar/syncStatusBar";
 import { SvnDecorations } from "./decorationProvider";
 import { SvnHistoryProvider } from "./historyProvider";
+import { isUnsupportedApiProposal } from "./helpers/optionalApi";
 import { svnErrorCodes } from "./svn";
 import { Repository as BaseRepository } from "./svnRepository";
 import { toSvnUri } from "./uri";
@@ -341,10 +342,18 @@ export class Repository implements IRemoteRepository {
     // repository itself from opening, so it is isolated.
     try {
       this.historyProvider = new SvnHistoryProvider(repository);
-      this.sourceControl.historyProvider = this.historyProvider;
+      // 提供者已开始异步查询；即使宿主拒绝注册，也必须随工作副本一起释放。
       this.disposables.push(this.historyProvider);
+      this.sourceControl.historyProvider = this.historyProvider;
     } catch (error) {
-      console.warn("Unable to register the SCM history provider", error);
+      if (isUnsupportedApiProposal(error, "scmHistoryProvider")) {
+        // 宿主未开放该提案 API：功能降级，不应当作扩展实现错误记录堆栈。
+        console.info(
+          "SVN: SCM history API is unavailable in this host; history integration is disabled."
+        );
+      } else {
+        console.warn("Unable to register the SCM history provider", error);
+      }
     }
 
     this.statusBar = new StatusBarCommands(this);
@@ -682,6 +691,8 @@ export class Repository implements IRemoteRepository {
 
   @throttle
   private async updateRemoteModelState(): Promise<void> {
+    // 节流队列中的请求可能在工作副本关闭后才轮到执行。
+    if (this.isDisposed()) return;
     const previous = this._remoteCheck;
     const checking = { kind: "checking" } as const;
     this._remoteCheck = checking;
@@ -1093,8 +1104,7 @@ export class Repository implements IRemoteRepository {
     return this.run<ISvnLogEntry[]>(
       Operation.Log,
       () => this.repository.logRevisions(revisions, target),
-      false,
-      !quiet
+      { showProgress: !quiet }
     );
   }
 
@@ -1160,7 +1170,7 @@ export class Repository implements IRemoteRepository {
         await this.repository.merge(name, reintegrate, accept_action, signal);
         this.updateRemoteChangedFiles();
       },
-      true
+      { cancellable: true }
     );
   }
 
@@ -1184,7 +1194,7 @@ export class Repository implements IRemoteRepository {
         }
         return response;
       },
-      cancellable
+      { cancellable }
     );
   }
 
@@ -1218,11 +1228,33 @@ export class Repository implements IRemoteRepository {
     );
   }
 
-  public async commitFiles(message: string, files: any[]) {
+  public async commitFiles(
+    message: string,
+    files: string[],
+    onCommitted?: () => void
+  ) {
     return this.run(
       Operation.Commit,
       signal => this.repository.commitFiles(message, files, signal),
-      true
+      {
+        cancellable: true,
+        refresh: async result => {
+          if (!result.trim()) return this.updateModelState();
+          // 修订已生成。先移除本次暂存快照，再扫描一次；刷新异常不能触发提交重试。
+          try {
+            onCommitted?.();
+            await this.updateModelState();
+          } catch (error) {
+            console.warn("SVN: 提交后刷新状态失败", error);
+            void window.showWarningMessage(
+              l10n.t(
+                "Commit succeeded, but the status of {0} could not be refreshed. Refresh Source Control instead of committing again.",
+                this.workspaceRoot
+              )
+            );
+          }
+        }
+      }
     );
   }
 
@@ -1293,7 +1325,7 @@ export class Repository implements IRemoteRepository {
       Operation.ApplyPatch,
       signal =>
         this.repository.applyPatch(patchFile, signal, dryRun, affectedFiles),
-      true
+      { cancellable: true }
     );
   }
 
@@ -1676,14 +1708,16 @@ export class Repository implements IRemoteRepository {
     operation: Operation,
     runOperation: (signal?: AbortSignal) => Promise<T> = () =>
       Promise.resolve<any>(null),
-    /**
-     * Show the progress as cancellable and hand the operation an abort signal
-     * wired to it. Operations that cannot be interrupted safely (commit, a
-     * merge half-way through) simply ignore the signal.
-     */
-    cancellable = false,
-    /** The caller may turn off the progress notification (background work). */
-    showProgress = true
+    {
+      cancellable = false,
+      showProgress = true,
+      refresh
+    }: {
+      cancellable?: boolean;
+      showProgress?: boolean;
+      /** 在重试范围之外处理已返回的结果，替代默认的状态扫描。 */
+      refresh?: (result: T) => Promise<void>;
+    } = {}
   ): Promise<T> {
     if (this.state !== RepositoryState.Idle) {
       throw new Error("Repository not initialized");
@@ -1699,6 +1733,10 @@ export class Repository implements IRemoteRepository {
         this._onRunOperation.fire(operation);
 
         const result = await this.retryRun(() => runOperation(signal));
+        if (refresh) {
+          await refresh(result);
+          return result;
+        }
 
         // A cancelled operation leaves the working copy in whatever state svn
         // reached; a status scan now would show a half-applied update as if it

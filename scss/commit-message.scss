@@ -18,7 +18,7 @@ label, h2 { font-weight: 600; }
 label { margin-right: auto; }
 button.quiet {
   font-size: var(--small);
-  &:enabled { color: var(--vscode-textLink-foreground, var(--fg)); }
+  &:enabled { color: var(--link-ink); }
 }
 textarea {
   display: block;
@@ -143,10 +143,10 @@ summary:hover { background: color-mix(in srgb, var(--fg) 8%, var(--surface)); }
 .change {
   font: 600 1em var(--mono);
   text-align: center;
-  &[data-status='A'] { color: var(--vscode-gitDecoration-addedResourceForeground); }
-  &[data-status='D'] { color: var(--vscode-gitDecoration-deletedResourceForeground); }
-  &[data-status='M'], &[data-status='R'] { color: var(--vscode-gitDecoration-modifiedResourceForeground); }
-  &[data-status='C'] { color: var(--vscode-gitDecoration-conflictingResourceForeground); }
+  &[data-status='A'] { color: var(--git-added-ink); }
+  &[data-status='D'] { color: var(--git-deleted-ink); }
+  &[data-status='M'], &[data-status='R'] { color: var(--git-modified-ink); }
+  &[data-status='C'] { color: var(--git-conflicting-ink); }
 }
 .preview { grid-column: 3; }
 // 多条路径时减少重复的链接色，保留所有预览入口和焦点框。

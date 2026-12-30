@@ -1,8 +1,12 @@
 "use strict";
 
-import { window, l10n, lm, QuickPickItem } from "vscode";
+import { ConfigurationTarget, window, l10n, lm, QuickPickItem } from "vscode";
 import { Command } from "./command";
 import { configuration } from "../helpers/configuration";
+import {
+  customModelStore,
+  customModelSelectionId
+} from "../ai/customModelStore";
 
 interface ModelQuickPickItem extends QuickPickItem {
   modelId: string;
@@ -15,11 +19,12 @@ export class SelectAIModel extends Command {
 
   public async execute() {
     const models = await lm.selectChatModels();
+    const customModels = customModelStore.list();
 
-    if (models.length === 0) {
+    if (models.length === 0 && customModels.length === 0) {
       window.showWarningMessage(
         l10n.t(
-          "No language models available. Please install GitHub Copilot or another LM extension."
+          "No language models available. Please install GitHub Copilot, another LM extension, or configure a custom model."
         )
       );
       return;
@@ -40,7 +45,17 @@ export class SelectAIModel extends Command {
         detail: model.id,
         modelId: model.id,
         picked: currentModel === model.id
-      }))
+      })),
+      ...customModels.map(model => {
+        const selectionId = customModelSelectionId(model.id);
+        return {
+          label: model.displayName,
+          description: l10n.t("Custom model"),
+          detail: `${model.modelId} · ${model.baseUrl}`,
+          modelId: selectionId,
+          picked: currentModel === selectionId
+        };
+      })
     ];
 
     const selected = await window.showQuickPick<ModelQuickPickItem>(items, {
@@ -54,7 +69,11 @@ export class SelectAIModel extends Command {
     }
 
     const value = selected.modelId || undefined;
+    const target =
+      configuration.inspect("ai.model")?.workspaceValue !== undefined
+        ? ConfigurationTarget.Workspace
+        : ConfigurationTarget.Global;
 
-    await configuration.update("ai.model", value ?? null);
+    await configuration.update("ai.model", value ?? null, target);
   }
 }

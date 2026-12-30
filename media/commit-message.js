@@ -114,6 +114,7 @@ function setupPathFinder() {
   const count = byId("locCount");
   const prev = byId("locPrev");
   const next = byId("locNext");
+  const preview = byId("locPreview");
   const expanded = new Set();
   // 清单在面板存续期间不变，首次非空查询时才索引相对路径。
   function indexPath(row) {
@@ -185,7 +186,10 @@ function setupPathFinder() {
   function search() {
     if (finished || box.hidden || composingQuery) return;
     const term = pathQuery.value.trim().replaceAll("\\", "/").toLowerCase();
-    if (term === previousTerm) return;
+    if (term === previousTerm) {
+      preview.disabled = !matches.length;
+      return;
+    }
     clearCurrent();
     position = -1;
     // 追加字符时只需在上次结果中找，清空时只撤销已有的标记。
@@ -206,7 +210,7 @@ function setupPathFinder() {
     } else {
       matches = [];
     }
-    prev.disabled = next.disabled = !matches.length;
+    prev.disabled = next.disabled = preview.disabled = !matches.length;
     count.textContent = term ? "0 / 0" : "";
     count.removeAttribute("aria-label");
     if (matches.length) move(1);
@@ -243,9 +247,16 @@ function setupPathFinder() {
   });
   prev.addEventListener("click", () => move(-1));
   next.addEventListener("click", () => move(1));
+  preview.addEventListener("click", () => {
+    if (box.hidden || composingQuery) return;
+    previewFile(matches[position]?.row.querySelector("button.preview"), preview);
+  });
   byId("locClose").addEventListener("click", close);
   pathQuery.addEventListener("input", search);
-  pathQuery.addEventListener("compositionstart", () => (composingQuery = true));
+  pathQuery.addEventListener("compositionstart", () => {
+    composingQuery = true;
+    preview.disabled = true;
+  });
   pathQuery.addEventListener("compositionend", () => {
     composingQuery = false;
     search();
@@ -275,21 +286,22 @@ form.addEventListener("keydown", event => {
   }
 });
 
-list.addEventListener("click", event => {
-  const button = event.target.closest("button.preview");
+function previewFile(button, origin = button) {
   if (!button || finished || previewOrigin) return;
-  previewOrigin = button;
-  button.focus();
+  previewOrigin = origin;
+  origin.focus({ preventScroll: true });
   vscode.postMessage({ command: "previewFile", file: button.dataset.file });
-});
+}
+list.addEventListener("click", event => previewFile(event.target.closest("button.preview")));
 window.addEventListener("message", ({ data }) => {
   if (finished || !data) return;
   if (data.command === "setMessage" && picking) {
     picking = false;
     offerMessage(data.message);
   } else if (data.command === "restorePreviewFocus" && previewOrigin) {
-    previewOrigin.closest("details").open = true;
-    previewOrigin.focus();
+    const group = previewOrigin.closest("details");
+    if (group) group.open = true;
+    if (!previewOrigin.closest("[hidden]")) previewOrigin.focus({ preventScroll: true });
     previewOrigin = undefined;
   }
 });

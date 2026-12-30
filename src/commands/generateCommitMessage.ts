@@ -58,7 +58,7 @@ export async function ensureAiDisclosure(
 
   const choice = await window.showWarningMessage(
     l10n.t(
-      "Generating text with AI sends this repository's pending diff and recent commit messages to the configured language model provider (for example GitHub Copilot). Nothing is sent until you choose Continue."
+      "Generating text with AI sends this repository's pending diff and recent commit messages to the configured language model provider (for example GitHub Copilot or a custom model service). Nothing is sent until you choose Continue."
     ),
     { modal: true },
     l10n.t("Continue")

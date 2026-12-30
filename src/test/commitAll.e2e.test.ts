@@ -12,6 +12,7 @@ import {
 } from "vscode";
 import { SourceControlManager } from "../source_control_manager";
 import { Repository } from "../repository";
+import SvnError from "../svnError";
 import * as testUtil from "./testUtil";
 import { timeout } from "../util";
 
@@ -80,6 +81,82 @@ suite("临时仓库批量提交", () => {
     assert.ok((await working.commitFiles("only -q", [file])).trim());
     assert.match(svn("log", "-v", "-r", "HEAD"), /A \/-q/);
     assert.match(svn("status"), /^ M\s+\.\s*$/);
+  });
+
+  test("修订已生成但状态刷新失败时，仍报告成功且不提示重试", async function () {
+    this.retries(0);
+    await testUtil.activeExtension();
+    const manager = await commands.executeCommand<SourceControlManager>(
+      "svn.getSourceControlManager"
+    );
+    const server = await testUtil.createRepoServer();
+    const checkout = await testUtil.createRepoCheckout(
+      testUtil.getSvnUrl(server)
+    );
+    const cwd = checkout.fsPath;
+    const target = path.join(cwd, "chosen.txt");
+    fs.writeFileSync(target, "selected");
+    execFileSync("svn", ["add", target], { cwd });
+    await manager.tryOpenRepository(cwd);
+    const repo = manager.getRepository(checkout)!;
+    opened.push(repo);
+    repo.stagedUris.add(repo.normalizeStageKey(target));
+    await repo.updateModelState();
+    repo.inputBox.value = "commit once";
+    const update = repo.updateModelState;
+    const warn = window.showWarningMessage;
+    const info = window.showInformationMessage;
+    const error = window.showErrorMessage;
+    const warnings: string[] = [],
+      infos: string[] = [],
+      errors: string[] = [];
+    try {
+      window.showWarningMessage = async (message: string) => {
+        warnings.push(message);
+        return undefined;
+      };
+      window.showInformationMessage = async (message: string) => {
+        infos.push(message);
+        return undefined;
+      };
+      window.showErrorMessage = async (message: string) => {
+        errors.push(message);
+        return undefined;
+      };
+      let scans = 0;
+      repo.updateModelState = async () => {
+        scans++;
+        throw new Error("status unavailable");
+      };
+      await commands.executeCommand("svn.commitWithMessage", checkout);
+      assert.equal(
+        execFileSync("svnlook", ["youngest", server.fsPath], {
+          encoding: "utf8"
+        }).trim(),
+        "1"
+      );
+      assert.deepStrictEqual(errors, []);
+      assert.equal(scans, 1);
+      assert.deepStrictEqual(infos, [
+        l10n.t("1 path committed: revision {0}.", "1")
+      ]);
+      assert.deepStrictEqual(warnings, [
+        l10n.t(
+          "Commit succeeded, but the status of {0} could not be refreshed. Refresh Source Control instead of committing again.",
+          repo.workspaceRoot
+        )
+      ]);
+      assert.equal(repo.inputBox.value, "");
+      assert.equal(repo.stagedUris.size, 0);
+      assert.ok(repo.operations.isIdle());
+    } finally {
+      repo.updateModelState = update;
+      window.showWarningMessage = warn;
+      window.showInformationMessage = info;
+      window.showErrorMessage = error;
+    }
+    await repo.updateModelState();
+    assert.equal(repo.stagedChanges.resourceStates.length, 0);
   });
 
   test("重命名和新增目录正确提交，失败的仓库及未选文件保持原样", async function () {
@@ -157,6 +234,7 @@ suite("临时仓库批量提交", () => {
 
     const originalWarn = window.showWarningMessage;
     const originalPick = window.showQuickPick;
+    const originalRefresh = success.updateModelState;
     const originalFailure = failure.commitFiles;
     const originalSkipped = skipped.commitFiles;
     const warnings: string[] = [];
@@ -185,6 +263,10 @@ suite("临时仓库批量提交", () => {
         l10n.t("Replace your draft with this commit message?")
       ]);
 
+      // 即使刷新的错误像一次过期提交，也不能把成功组送进更新重试。
+      success.updateModelState = async () => {
+        throw new SvnError({ svnCommand: "status", svnErrorCode: "E155011" });
+      };
       failure.commitFiles = async () => {
         throw new Error("模拟第二个仓库拒绝提交");
       };
@@ -210,11 +292,19 @@ suite("临时仓库批量提交", () => {
     } finally {
       window.showWarningMessage = originalWarn;
       window.showQuickPick = originalPick;
+      success.updateModelState = originalRefresh;
       failure.commitFiles = originalFailure;
       skipped.commitFiles = originalSkipped;
     }
-    assert.equal(warnings.length, 1);
-    const lines = warnings[0].split("\n");
+    assert.equal(warnings.length, 2);
+    assert.equal(
+      warnings[0],
+      l10n.t(
+        "Commit succeeded, but the status of {0} could not be refreshed. Refresh Source Control instead of committing again.",
+        success.workspaceRoot
+      )
+    );
+    const lines = warnings[1].split("\n");
     assert.equal(
       lines[0],
       l10n.t("Working copies: {0} committed, {1} skipped, {2} failed.", 1, 1, 1)

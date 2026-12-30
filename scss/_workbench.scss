@@ -3,14 +3,54 @@
   color-scheme: light dark;
   --surface: var(--vscode-editor-background);
   --fg: var(--vscode-foreground);
-  --quiet: var(--vscode-descriptionForeground, var(--fg));
+  // 次要文字保留层次，但不再直接使用宿主可能过浅的 descriptionForeground。
+  --quiet: color-mix(in srgb, var(--fg) 90%, var(--vscode-descriptionForeground, var(--fg)));
   --rule: var(--vscode-contrastBorder, var(--vscode-panel-border, color-mix(in srgb, var(--fg) 16%, transparent)));
   --hairline: color-mix(in srgb, var(--fg) 8%, transparent);
   --accent: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
   --hover: var(--vscode-list-hoverBackground, var(--hairline));
+  // 语义文字的墨色：宿主原始色在浅色背景上偏亮（如浅绿、浅橙），默认按暗色主题提亮。
+  --link-ink: color-mix(in srgb, var(--vscode-textLink-foreground, var(--accent)) 65%, #fff);
+  --err-ink: color-mix(in srgb, var(--vscode-errorForeground, var(--vscode-editorError-foreground, #e5534b)) 72%, #fff);
+  --warn-ink: var(--vscode-editorWarning-foreground, #d7a521);
+  --ok-ink: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #3fa34d));
+  --accent-ink: color-mix(in srgb, var(--accent) 84%, #fff);
+  --git-added-ink: color-mix(in srgb, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--fg))) 65%, #fff);
+  --git-modified-ink: color-mix(in srgb, var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, var(--fg))) 65%, #fff);
+  --git-deleted-ink: color-mix(in srgb, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg))) 65%, #fff);
+  --git-conflicting-ink: color-mix(in srgb, var(--vscode-gitDecoration-conflictingResourceForeground, var(--vscode-charts-red, var(--fg))) 65%, #fff);
   --inset: 16px;
   --small: max(12px, calc(var(--vscode-font-size, 13px) * 0.92));
   --mono: var(--vscode-editor-font-family, monospace);
+}
+// 普通浅色主题加深语义文字；高对比浅色也会带 vscode-high-contrast 类，不能合并到同一条规则。
+body.vscode-light {
+  --link-ink: color-mix(in srgb, var(--vscode-textLink-foreground, var(--accent)) 84%, #000);
+  --err-ink: color-mix(in srgb, var(--vscode-errorForeground, var(--vscode-editorError-foreground, #e5534b)) 72%, #000);
+  --warn-ink: color-mix(in srgb, var(--vscode-editorWarning-foreground, #bf8803) 66%, #000);
+  --ok-ink: color-mix(in srgb, var(--vscode-testing-iconPassed, var(--vscode-charts-green, #3fa34d)) 50%, #000);
+  --accent-ink: color-mix(in srgb, var(--accent) 80%, #000);
+  --git-added-ink: color-mix(in srgb, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--fg))) 80%, #000);
+  --git-modified-ink: color-mix(in srgb, var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, var(--fg))) 80%, #000);
+  --git-deleted-ink: color-mix(in srgb, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg))) 80%, #000);
+  --git-conflicting-ink: color-mix(in srgb, var(--vscode-gitDecoration-conflictingResourceForeground, var(--vscode-charts-red, var(--fg))) 80%, #000);
+}
+// 高对比主题沿用宿主的高对比色值。
+body.vscode-high-contrast {
+  --link-ink: var(--vscode-textLink-foreground, var(--accent));
+  --err-ink: var(--vscode-errorForeground, var(--vscode-editorError-foreground, #f48771));
+  --warn-ink: var(--vscode-editorWarning-foreground, #ffd370);
+  --ok-ink: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #3fa34d));
+  --accent-ink: var(--accent);
+  --git-added-ink: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--fg)));
+  --git-modified-ink: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, var(--fg)));
+  --git-deleted-ink: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg)));
+  --git-conflicting-ink: var(--vscode-gitDecoration-conflictingResourceForeground, var(--vscode-charts-red, var(--fg)));
+}
+// 高对比黑底的 git 删除/冲突色在悬停行的深灰背景上对比不足，略作提亮；高对比浅色保持不变。
+body.vscode-high-contrast:not(.vscode-high-contrast-light) {
+  --git-deleted-ink: color-mix(in srgb, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg))) 50%, #fff);
+  --git-conflicting-ink: color-mix(in srgb, var(--vscode-gitDecoration-conflictingResourceForeground, var(--vscode-charts-red, var(--fg))) 50%, #fff);
 }
 
 * { box-sizing: border-box; }
@@ -52,7 +92,6 @@ button {
   color: var(--vscode-button-secondaryForeground);
   cursor: pointer;
   white-space: nowrap;
-  &:hover:enabled { background: var(--vscode-button-secondaryHoverBackground); }
   &.primary {
     background: var(--vscode-button-background);
     color: var(--vscode-button-foreground);
@@ -66,6 +105,8 @@ button {
     &:hover:enabled { background: var(--vscode-toolbar-hoverBackground, var(--hover)); }
   }
 }
+// 默认 secondary 按钮的悬停只加在无类按钮上；否则会以更高特异性覆盖组件自身的 hover / selected / active 背景。
+:where(button):hover:enabled { background: var(--vscode-button-secondaryHoverBackground); }
 :disabled { cursor: default; color: var(--vscode-disabledForeground, var(--quiet)); }
 // 禁用时不能保留可执行的主按钮或链接色，特别是等待确认替换草稿时。
 button.primary:disabled {

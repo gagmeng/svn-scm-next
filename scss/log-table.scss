@@ -51,7 +51,7 @@ button.icon-button { flex: none; min-width: 24px; min-height: 24px; padding: 3px
   min-width: 0;
   font-variant-numeric: tabular-nums;
   strong { font-weight: 600; }
-  span { color: var(--vscode-editorWarning-foreground, var(--fg)); }
+  span { color: var(--warn-ink); }
 }
 .compare-bar {
   display: flex;
@@ -118,7 +118,7 @@ th:first-child, td:first-child { padding-inline-start: var(--inset); }
 th:last-child, td:last-child { padding-inline-end: var(--inset); }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 tbody td.cell-revision, tbody td.cell-date { width: 1%; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.cell-revision { font-family: var(--mono); color: var(--vscode-textLink-foreground, var(--fg)); }
+.cell-revision { font-family: var(--mono); color: var(--link-ink); }
 .cell-date, .cell-author { color: var(--quiet); font-size: var(--small); }
 tbody td.cell-author { width: 1%; }
 tbody td.cell-message { width: 100%; max-width: 0; }
@@ -199,7 +199,7 @@ tr.compare-from .cell-revision {
   gap: 4px;
   font-size: var(--small);
   font-weight: 400;
-  color: var(--vscode-textLink-foreground, var(--fg));
+  color: var(--link-ink);
   &::after {
     content: '';
     width: 6px;
@@ -297,15 +297,15 @@ tr.compare-from .cell-revision {
   font-variant-numeric: tabular-nums;
 }
 .stat { white-space: nowrap; }
-.stat-add { color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--fg))); }
-.stat-del { color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg))); }
-.stat-mod { color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, var(--fg))); }
+.stat-add { color: var(--git-added-ink); }
+.stat-del { color: var(--git-deleted-ink); }
+.stat-mod { color: var(--git-modified-ink); }
 .stat.zero { color: var(--quiet); }
-.stats-empty, .stats-pending { color: var(--quiet); opacity: 0.8; }
+.stats-empty, .stats-pending { color: var(--quiet); opacity: 0.9; }
 .stats.files-total { margin-inline-start: 0; min-width: 0; font-size: inherit; }
-.action-A { color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--fg))); }
-.action-D { color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg))); }
-.action-M, .action-R { color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, var(--fg))); }
+.action-A { color: var(--git-added-ink); }
+.action-D { color: var(--git-deleted-ink); }
+.action-M, .action-R { color: var(--git-modified-ink); }
 .footer {
   flex: none;
   display: flex;
@@ -315,13 +315,13 @@ tr.compare-from .cell-revision {
   min-height: 32px;
   border-top: 1px solid var(--rule);
   button { font-size: var(--small); min-height: 24px; padding: 2px 7px; }
-  #loadMore { color: var(--vscode-textLink-foreground); }
+  #loadMore { color: var(--link-ink); }
   #loadMoreHint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  &.failed { color: var(--vscode-errorForeground); }
+  &.failed { color: var(--err-ink); }
   &.failed #loadMoreHint { color: inherit; flex: 1; }
 }
 .placeholder { padding: 12px var(--inset) 8px; color: var(--quiet); overflow-wrap: anywhere; }
-#emptyAction { margin: 0 var(--inset) 8px; color: var(--vscode-textLink-foreground); }
+#emptyAction { margin: 0 var(--inset) 8px; color: var(--link-ink); }
 .load-sentinel { height: 1px; }
 .menu {
   display: none;

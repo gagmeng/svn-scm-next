@@ -58,7 +58,7 @@ function isPropChanged(status: IFileStatus): boolean {
  * for property changes, conflicts and changelist membership; those must be
  * distinguished explicitly.
  */
-function isChangedStatus(status: IFileStatus): boolean {
+export function isChangedStatus(status: IFileStatus): boolean {
   if (
     status.status === Status.UNVERSIONED ||
     status.status === Status.IGNORED

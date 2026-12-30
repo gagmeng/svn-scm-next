@@ -14,6 +14,7 @@ import { CheckActiveEditor } from "./contexts/checkActiveEditor";
 import { OpenRepositoryCount } from "./contexts/openRepositoryCount";
 import { configuration } from "./helpers/configuration";
 import { SvnTimelineProvider } from "./timelineProvider";
+import { getTimelineRegistrationStateForTest } from "./timelineProvider";
 import * as messages from "./messages";
 import { SourceControlManager } from "./source_control_manager";
 import { Svn } from "./svn";
@@ -29,6 +30,15 @@ import { IsSvn110orGreater } from "./contexts/isSvn110orGreater";
 import { tempSvnFs } from "./temp_svn_fs";
 import { SvnFileSystemProvider } from "./svnFileSystemProvider";
 import { registerConfigMigration } from "./helpers/configMigration";
+import { customModelStore } from "./ai/customModelStore";
+
+// Test hook：只有测试宿主（SVN_TEST=1）才注册，不进入 package.json，
+// 也不暴露给正式用户。用于在真实宿主里判断时间线 API 的注册结果。
+if (process.env.SVN_TEST === "1") {
+  commands.registerCommand("svn.timeline.getRegistrationForTest", () =>
+    getTimelineRegistrationStateForTest()
+  );
+}
 
 async function init(
   extensionContext: ExtensionContext,
@@ -126,6 +136,7 @@ async function init(
     toDisposable(() => svn.onOutput.removeListener("log", onOutput))
   );
   disposables.push(toDisposable(messages.dispose));
+  disposables.push(toDisposable(() => customModelStore.dispose()));
 }
 
 async function _activate(context: ExtensionContext, disposables: Disposable[]) {

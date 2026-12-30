@@ -26,7 +26,7 @@ const sleeper = (seconds = 30) =>
         path: process.env.COMSPEC || "cmd.exe",
         args: ["/c", `ping -n ${seconds} 127.0.0.1 & rem`]
       }
-    : { path: "/bin/sh", args: ["-c", `sleep ${seconds} #`] };
+    : { path: "/bin/sh", args: ["-c", `sleep ${seconds} & wait`] };
 
 const quick = () =>
   process.platform === "win32"

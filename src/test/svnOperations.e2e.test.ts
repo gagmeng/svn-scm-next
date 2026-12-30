@@ -69,6 +69,9 @@ suite("SVN 命令回归：目录属性、补丁、日志与更新", function () 
       "append",
       "replace",
       "merge",
+      "merge-u",
+      "merge-g",
+      "gone.txt",
       "reviewed",
       "unselected"
     ]) {
@@ -498,6 +501,8 @@ suite("SVN 命令回归：目录属性、补丁、日志与更新", function () 
       patchFor(name, expected);
       await commands.executeCommand("svn.applyPatch", wc);
       assert.deepStrictEqual(fs.readFileSync(file(name).fsPath), expected);
+      assert.deepStrictEqual(warnings, []);
+      assert.ok(!cli.some(line => line.includes("svn diff ")));
       await commands.executeCommand("svn.applyPatch", wc);
       assert.deepStrictEqual(fs.readFileSync(file(name).fsPath), expected);
       assert.ok(
@@ -532,6 +537,64 @@ suite("SVN 命令回归：目录属性、补丁、日志与更新", function () 
       )) as typeof window.showWarningMessage;
     await commands.executeCommand("svn.applyPatch", wc);
     assert.strictEqual(fs.readFileSync(target, "utf8"), local + "added\n");
+  });
+
+  for (const status of ["U", "G"]) {
+    test(`预检 ${status}：目标有本地修改时必须确认，完整重放不写入`, async () => {
+      const name = `merge-${status.toLowerCase()}`;
+      const target = file(name).fsPath;
+      const original = fs.readFileSync(target, "utf8");
+      const local = original.replace("one", "local");
+      const patched = original + "added\n";
+      fs.writeFileSync(target, local);
+      patchFor(name, Buffer.from(patched));
+      const apply = repository.applyPatch;
+      let writes = 0;
+      repository.applyPatch = async (_file, dryRun) => {
+        if (dryRun) return `${status}         ${name}`;
+        writes++;
+        return `${status}         ${name}`;
+      };
+      try {
+        await commands.executeCommand("svn.applyPatch", wc);
+        assert.strictEqual(writes, 0);
+        assert.strictEqual(warnings.length, 1);
+        assert.ok(warnings[0].includes(name));
+        assert.deepStrictEqual(notes, []);
+        fs.writeFileSync(target, patched);
+        await commands.executeCommand("svn.applyPatch", wc);
+        assert.strictEqual(writes, 0);
+        assert.strictEqual(warnings.length, 1);
+        assert.deepStrictEqual(notes, [
+          l10n.t("Patch has already been applied; nothing to do.")
+        ]);
+      } finally {
+        repository.applyPatch = apply;
+      }
+    });
+  }
+
+  test("预检 U：状态查询失败时不能默认目标干净", async () => {
+    patchFor("unselected", Buffer.from("changed\n"));
+    const apply = repository.applyPatch;
+    const status = repository.getStatusForPaths;
+    let writes = 0;
+    repository.applyPatch = async (_file, dryRun) => {
+      if (!dryRun) writes++;
+      return "U    unselected";
+    };
+    repository.getStatusForPaths = async () => {
+      throw new Error("status unavailable");
+    };
+    try {
+      await commands.executeCommand("svn.applyPatch", wc);
+      assert.strictEqual(writes, 0);
+      assert.strictEqual(warnings.length, 1);
+      assert.deepStrictEqual(notes, []);
+    } finally {
+      repository.applyPatch = apply;
+      repository.getStatusForPaths = status;
+    }
   });
 
   for (const name of ["partial", "conflict"]) {

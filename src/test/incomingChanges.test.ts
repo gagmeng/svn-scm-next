@@ -7,6 +7,7 @@ import {
   commands,
   FilePermission,
   l10n,
+  scm,
   Uri,
   workspace
 } from "vscode";
@@ -276,6 +277,72 @@ suite("Incoming changes – remote scans and selected updates", () => {
     } finally {
       manager.close(repo);
     }
+  });
+
+  test("工作副本关闭后，排队的第二次远端扫描不再发出检查中事件", async () => {
+    const checkout = await testUtil.createRepoCheckout(
+      testUtil.getSvnUrl(await testUtil.createRepoServer())
+    );
+    await manager.tryOpenRepository(checkout.fsPath);
+    const repo = manager.getRepository(checkout)!;
+    Object.defineProperty(repo, "remotePollingEnabled", { value: false });
+    const states: string[] = [];
+    const previous = repo.remoteCheck;
+    const listener = repo.onDidChangeRemoteCheck(() =>
+      states.push(repo.remoteCheck.kind)
+    );
+    let scans = 0;
+    repo.repository.getStatus = async () => {
+      scans++;
+      manager.close(repo);
+      return [];
+    };
+    try {
+      await Promise.all([
+        repo.updateModelState(true),
+        repo.updateModelState(true)
+      ]);
+      assert.equal(scans, 1);
+      assert.deepStrictEqual(states, ["checking"]);
+      assert.strictEqual(repo.remoteCheck, previous);
+    } finally {
+      listener.dispose();
+      manager.close(repo);
+    }
+  });
+
+  test("宿主拒绝历史 API 时仍能打开工作副本，关闭后历史提供者停止工作", async () => {
+    const checkout = await testUtil.createRepoCheckout(
+      testUtil.getSvnUrl(await testUtil.createRepoServer())
+    );
+    const create = scm.createSourceControl;
+    let rejected = false;
+    scm.createSourceControl = (...args) => {
+      const control = create.call(scm, ...args);
+      Object.defineProperty(control, "historyProvider", {
+        set() {
+          rejected = true;
+          throw new Error("scmHistoryProvider unavailable");
+        }
+      });
+      return control;
+    };
+    try {
+      await manager.tryOpenRepository(checkout.fsPath);
+    } finally {
+      scm.createSourceControl = create;
+    }
+    const repo = manager.getRepository(checkout)!;
+    assert.ok(repo);
+    manager.close(repo);
+    assert.ok(rejected);
+    let reads = 0;
+    repo.repository.getMaxRevision = async () => {
+      reads++;
+      return "999";
+    };
+    await repo.historyProvider!.updateRefs();
+    assert.strictEqual(reads, 0);
   });
 
   test("关闭工作副本时，等待修订号的历史刷新不再查询分支或发布引用", async () => {

@@ -12,6 +12,15 @@ import {
   window
 } from "vscode";
 import { configuration } from "../helpers/configuration";
+import {
+  CustomModel,
+  CustomModelInput,
+  describeModelEndpoint,
+  isSensitiveHeader,
+  redactSecrets
+} from "./customModels";
+import { streamModelText } from "./customModelClient";
+import { customModelStore } from "./customModelStore";
 
 const outputChannel = window.createOutputChannel("SVN AI Commit", {
   log: true
@@ -66,9 +75,80 @@ function buildPrompt(diff: string, history: string[]): string {
   return prompt;
 }
 
+/**
+ * AI 输出通道统一脱敏：任何可能来自服务端的文本在写入日志前都清理 API Key
+ * 与自定义头中的敏感值。
+ */
+function secretsOf(model: CustomModelInput): string[] {
+  const secrets: string[] = [];
+  if (model.apiKey && model.apiKey.trim().length >= 4) {
+    secrets.push(model.apiKey.trim());
+  }
+  if (model.customHeadersEnabled) {
+    for (const [name, value] of Object.entries(model.customHeaders)) {
+      if (
+        isSensitiveHeader(name) &&
+        typeof value === "string" &&
+        value.trim().length >= 4
+      ) {
+        secrets.push(value.trim());
+      }
+    }
+  }
+  return secrets;
+}
+
+function logLine(line: string, model?: CustomModelInput): void {
+  outputChannel.info(model ? redactSecrets(line, secretsOf(model)) : line);
+}
+
+/**
+ * 仅用于日志与进度条的模型描述：显示名称 + 模型 ID + 请求地址，
+ * 不包含任何凭据。
+ */
+function describeForLog(model: CustomModelInput): string {
+  const name = model.displayName || model.modelId;
+  let endpoint = model.baseUrl;
+  try {
+    endpoint = describeModelEndpoint(model);
+  } catch {
+    // 保留原始地址作为日志描述。
+  }
+  return `${name} (${model.modelId}) → ${endpoint}`;
+}
+
+interface SelectedModel {
+  /** 自定义模型通道（`ai.model` 为 `custom:<id>` 且配置存在）。 */
+  custom?: CustomModel;
+  /** 内置语言模型通道。 */
+  builtin?: LanguageModelChat[];
+}
+
 export class AIProvider {
   /**
-   * Generate a commit message using VS Code Language Model API
+   * Resolve the configured model before any network or diff work:
+   * - `ai.model` 为 `custom:<id>` 时只走自定义模型通道（含失败转移链）；
+   * - 否则走 VS Code Language Model API，自定义模型不影响内置选择逻辑。
+   */
+  private async resolveSelection(): Promise<SelectedModel> {
+    if (customModelStore.selectedModelId()) {
+      const selected = customModelStore.selectedModel();
+      if (selected) {
+        return { custom: selected };
+      }
+      // 指向已删除的自定义模型：不静默回退到其它服务，直接给出明确错误。
+      throw new Error(
+        l10n.t(
+          "The selected custom model no longer exists. Choose another model in Configure AI Models."
+        )
+      );
+    }
+    const models = await this.selectModel();
+    return { builtin: models };
+  }
+
+  /**
+   * Generate a commit message using the configured model (custom or built-in).
    */
   public async generateCommitMessage(
     diff: string,
@@ -81,7 +161,20 @@ export class AIProvider {
         l10n.t("AI features are disabled in settings (svn.ai.enabled).")
       );
     }
-    const models = await this.selectModel();
+    const selection = await this.resolveSelection();
+    const prompt = buildPrompt(diff, history);
+
+    if (selection.custom) {
+      progress.report({
+        message: l10n.t(
+          "Generating commit message with {0}...",
+          selection.custom.displayName
+        )
+      });
+      return this.generateWithCustomModel(selection.custom, prompt, token);
+    }
+
+    const models = selection.builtin ?? [];
     if (models.length === 0) {
       throw new Error(
         l10n.t(
@@ -94,8 +187,6 @@ export class AIProvider {
     progress.report({
       message: l10n.t("Generating commit message with {0}...", model.name)
     });
-
-    const prompt = buildPrompt(diff, history);
 
     const messages = [LanguageModelChatMessage.User(prompt)];
 
@@ -128,7 +219,16 @@ export class AIProvider {
         l10n.t("AI features are disabled in settings (svn.ai.enabled).")
       );
     }
-    const models = await this.selectModel();
+    const selection = await this.resolveSelection();
+
+    if (selection.custom) {
+      progress.report({
+        message: l10n.t("Asking {0}...", selection.custom.displayName)
+      });
+      return this.generateWithCustomModel(selection.custom, prompt, token);
+    }
+
+    const models = selection.builtin ?? [];
     if (models.length === 0) {
       throw new Error(
         l10n.t(
@@ -168,22 +268,51 @@ export class AIProvider {
       );
     }
     const totalStart = Date.now();
-    outputChannel.info("[AI Commit] Start");
+    logLine("[AI Commit] Start");
 
     const parallelStart = Date.now();
-    const [diff, models, history] = await Promise.all([
+    const [diff, selection, history] = await Promise.all([
       diffPromise,
-      this.selectModel(),
+      this.resolveSelection(),
       historyPromise
     ]);
-    outputChannel.info(
-      `[AI Commit] Diff + Model selection: ${Date.now() - parallelStart}ms (diff: ${diff.length} chars, model: ${models[0]?.name ?? "none"}, history: ${history.length})`
-    );
+
+    if (selection.custom) {
+      logLine(
+        `[AI Commit] Diff + Model selection: ${Date.now() - parallelStart}ms (diff: ${diff.length} chars, model: ${describeForLog(selection.custom)}, history: ${history.length})`,
+        selection.custom
+      );
+    } else {
+      const models = selection.builtin ?? [];
+      logLine(
+        `[AI Commit] Diff + Model selection: ${Date.now() - parallelStart}ms (diff: ${diff.length} chars, model: ${models[0]?.name ?? "none"}, history: ${history.length})`
+      );
+    }
 
     if (!diff || diff.trim().length === 0) {
       throw new NoStagedChangesError();
     }
 
+    const prompt = buildPrompt(diff, history);
+
+    if (selection.custom) {
+      progress.report({
+        message: l10n.t(
+          "Generating commit message with {0}...",
+          selection.custom.displayName
+        )
+      });
+      const result = await this.generateCustomWithFallback(
+        selection.custom,
+        prompt,
+        token,
+        onChunk
+      );
+      logLine(`[AI Commit] Total: ${Date.now() - totalStart}ms`);
+      return result;
+    }
+
+    const models = selection.builtin ?? [];
     if (models.length === 0) {
       throw new Error(
         l10n.t(
@@ -197,8 +326,6 @@ export class AIProvider {
       message: l10n.t("Generating commit message with {0}...", model.name)
     });
 
-    const prompt = buildPrompt(diff, history);
-
     const messages = [LanguageModelChatMessage.User(prompt)];
 
     const requestStart = Date.now();
@@ -207,7 +334,7 @@ export class AIProvider {
       {},
       token
     );
-    outputChannel.info(
+    logLine(
       `[AI Commit] sendRequest connected: ${Date.now() - requestStart}ms`
     );
 
@@ -221,12 +348,93 @@ export class AIProvider {
         onChunk(this.cleanResponse(result));
       }
     }
-    outputChannel.info(
+    logLine(
       `[AI Commit] Stream complete: ${Date.now() - streamStart}ms (${chunkCount} chunks, ${result.length} chars)`
     );
-    outputChannel.info(`[AI Commit] Total: ${Date.now() - totalStart}ms`);
+    logLine(`[AI Commit] Total: ${Date.now() - totalStart}ms`);
 
     return this.cleanResponse(result);
+  }
+
+  /**
+   * 非流式自定义模型请求：changelog、冲突解释等一次性提示词场景。
+   */
+  private async generateWithCustomModel(
+    model: CustomModel,
+    prompt: string,
+    token: CancellationToken
+  ): Promise<string> {
+    return this.generateCustomWithFallback(model, prompt, token);
+  }
+
+  /**
+   * 自定义模型流式生成：按失败转移链依次尝试，直到某个模型产出文本。
+   * 一旦已经向调用方输出过内容，后续流错误直接上报，避免把已展示的文本
+   * 替换成另一个模型的回答。
+   */
+  private async generateCustomWithFallback(
+    primary: CustomModel,
+    prompt: string,
+    token: CancellationToken,
+    onChunk?: (text: string) => void
+  ): Promise<string> {
+    const chain = customModelStore.resolveAttemptChain(primary);
+    const errors: string[] = [];
+    for (let index = 0; index < chain.length; index++) {
+      if (token.isCancellationRequested) {
+        throw new Error(l10n.t("Operation cancelled."));
+      }
+      const model = chain[index];
+      const controller = new AbortController();
+      const cancelListener = token.onCancellationRequested(() =>
+        controller.abort()
+      );
+      let producedText = false;
+      const started = Date.now();
+      try {
+        const result = await streamModelText(model, prompt, {
+          signal: controller.signal,
+          onChunk: (delta, accumulated) => {
+            if (!producedText) {
+              producedText = delta.length > 0;
+            }
+            if (onChunk) {
+              onChunk(this.cleanResponse(accumulated));
+            }
+          }
+        });
+        logLine(
+          `[AI Commit] Custom model stream complete: ${Date.now() - started}ms (${result.text.length} chars, ${describeForLog(model)})`,
+          model
+        );
+        return this.cleanResponse(result.text);
+      } catch (error) {
+        if (token.isCancellationRequested) {
+          throw new Error(l10n.t("Operation cancelled."));
+        }
+        logLine(
+          `[AI Commit] Custom model attempt failed: ${describeForLog(model)}: ${error instanceof Error ? error.message : String(error)}`,
+          model
+        );
+        const message = error instanceof Error ? error.message : String(error);
+        errors.push(`${model.displayName}: ${message}`);
+        if (producedText) {
+          // 已经输出过部分内容，交给上层报错并保留现有草稿保护逻辑。
+          throw error;
+        }
+        const next = chain[index + 1];
+        if (next) {
+          logLine(`[AI Commit] Falling back to ${describeForLog(next)}`, next);
+        }
+      } finally {
+        cancelListener.dispose();
+      }
+    }
+    throw new Error(
+      errors.length > 0
+        ? errors.join("; ")
+        : l10n.t("No custom model is configured for fallback.")
+    );
   }
 
   /**

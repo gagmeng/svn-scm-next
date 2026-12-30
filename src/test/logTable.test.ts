@@ -564,6 +564,54 @@ suite("Log table view script", () => {
     window.close();
   });
 
+  test("进入多文件列表时定位首个命中，手动选择、返回和异步统计不被覆盖", async () => {
+    const { window, posted } = openDom(w => {
+      w.matchMedia = () => ({ matches: true, addEventListener() {} });
+    });
+    const doc = window.document;
+    const key = (key: string) =>
+      doc.activeElement.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key, bubbles: true })
+      );
+    const paths = Array.from({ length: 100 }, (_, i) => ({
+      path: `/trunk/${i >= 87 ? "match" : "other"}/${i}.ts`,
+      action: "M"
+    }));
+    const data = state({ paths: { "12": paths } });
+    await postState(window, data);
+    const filter = doc.getElementById("filter");
+    filter.value = "path:match";
+    filter.dispatchEvent(new window.Event("input"));
+    const files = doc.getElementById("filesBody");
+    const selected = () => files.getAttribute("aria-activedescendant");
+    const scrolled: string[] = [];
+    window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      if (this.classList.contains("file-row")) scrolled.push(this.id);
+    };
+    rows(window)[0].click();
+    assert.equal(selected(), null);
+    key("Enter");
+    assert.equal(doc.activeElement, files);
+    assert.equal(selected(), "path-87");
+    assert.deepStrictEqual(scrolled, ["path-87"]);
+    key("ArrowUp");
+    assert.equal(selected(), "path-86");
+    key("Escape");
+    await postState(window, { ...data, stats: { "12": {} } });
+    assert.equal(doc.activeElement, doc.getElementById("commitsTable"));
+    key("Enter");
+    assert.equal(selected(), "path-86");
+    key("Escape");
+    const row = rows(window)[0];
+    row.click();
+    row.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    assert.equal(doc.activeElement, files);
+    assert.equal(selected(), "path-86");
+    assert.deepStrictEqual(scrolled, ["path-87", "path-86"]);
+    assert.ok(!posted.some(m => m.command === "runCommand"));
+    window.close();
+  });
+
   test("定位长路径时只在目录字段内显示被裁剪的命中，切走后恢复", async () => {
     const { window } = openDom();
     const doc = window.document;
@@ -1048,6 +1096,115 @@ suite("Log table view script", () => {
     body.scrollTop = 200;
     await postState(window, state());
     assert.equal(body.scrollTop, 200, "用户手动滚开后不拉回选中行");
+    window.close();
+  });
+
+  test("离开文件页再进入时，Chromium 隐藏归零后恢复极矮侧栏的滚动位置", async () => {
+    const short = { matches: true, addEventListener() {} };
+    const { window } = openDom(w => {
+      w.matchMedia = (q: string) =>
+        q.includes("185px") ? short : { matches: true, addEventListener() {} };
+    });
+    const doc = window.document;
+    const files = doc.getElementById("files");
+    const body = doc.getElementById("filesBody");
+    // 真实 Chromium 在 #files 失去 show-files 布局（或 hidden）时立即把
+    // scrollTop 夹小；jsdom 不会重新布局，这里在移除 show-files 时同步归零。
+    const toggle = window.DOMTokenList.prototype.toggle;
+    window.DOMTokenList.prototype.toggle = function (
+      this: any,
+      token: string,
+      force?: boolean
+    ) {
+      const result = toggle.call(this, token, force);
+      if (
+        token === "show-files" &&
+        !this.contains("show-files") &&
+        short.matches
+      ) {
+        files.scrollTop = 0;
+      }
+      return result;
+    };
+    window.HTMLElement.prototype.scrollIntoView = () => {};
+    const paths = Array.from({ length: 100 }, (_, i) => ({
+      path: `/trunk/${i >= 87 ? "match" : "other"}/${i}.ts`,
+      action: "M"
+    }));
+    await postState(window, state({ paths: { "12": paths } }));
+    const filter = doc.getElementById("filter");
+    filter.value = "path:match";
+    filter.dispatchEvent(new window.Event("input"));
+    rows(window)[0].click();
+    doc.activeElement.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })
+    );
+    assert.strictEqual(body.getAttribute("aria-activedescendant"), "path-87");
+    // 极矮侧栏里 #files 是滚动容器。真实 Chromium 在 display:none 后
+    // 会把 scrollTop 归零，jsdom 不会，这里显式模拟该行为。
+    files.scrollTop = 4233;
+    doc.getElementById("switchPane").click();
+    assert.ok(files.hidden);
+    files.scrollTop = 0;
+    doc.getElementById("switchPane").click();
+    assert.ok(!files.hidden);
+    assert.strictEqual(files.scrollTop, 4233);
+    assert.strictEqual(body.getAttribute("aria-activedescendant"), "path-87");
+    // 手动滚开后再次离开，记录新的位置。
+    files.scrollTop = 1200;
+    doc.getElementById("switchPane").click();
+    files.scrollTop = 0;
+    doc.getElementById("switchPane").click();
+    assert.strictEqual(files.scrollTop, 1200);
+    // 隐藏期间换了修订，选中路径不同，不恢复旧修订的位置。
+    doc.getElementById("switchPane").click();
+    files.scrollTop = 0;
+    filter.value = "";
+    filter.dispatchEvent(new window.Event("input"));
+    rows(window)
+      .find((r: any) => r.dataset.revision === "11")
+      .click();
+    doc.getElementById("switchPane").click();
+    assert.strictEqual(files.scrollTop, 0);
+    window.close();
+  });
+
+  test("离开文件页再进入时恢复普通高度侧栏的文件列表滚动位置", async () => {
+    const { window } = openDom(w => {
+      w.matchMedia = (q: string) =>
+        q.includes("185px")
+          ? { matches: false, addEventListener() {} }
+          : { matches: true, addEventListener() {} };
+    });
+    const doc = window.document;
+    const files = doc.getElementById("files");
+    const body = doc.getElementById("filesBody");
+    window.HTMLElement.prototype.scrollIntoView = () => {};
+    await postState(
+      window,
+      state({
+        paths: {
+          "12": [
+            { path: "/trunk/a.ts", action: "M" },
+            { path: "/trunk/b.ts", action: "M" }
+          ]
+        }
+      })
+    );
+    rows(window)[0].click();
+    doc.activeElement.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })
+    );
+    assert.strictEqual(body.getAttribute("aria-activedescendant"), "path-0");
+    body.scrollTop = 700;
+    doc.getElementById("switchPane").click();
+    assert.ok(files.hidden);
+    // display:none 把内部滚动容器 filesBody 的位置归零。
+    body.scrollTop = 0;
+    doc.getElementById("switchPane").click();
+    assert.ok(!files.hidden);
+    assert.strictEqual(body.scrollTop, 700);
+    assert.strictEqual(files.scrollTop, 0);
     window.close();
   });
 

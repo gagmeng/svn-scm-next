@@ -176,6 +176,56 @@ suite("提交窗口", () => {
     window.close();
   });
 
+  test("查找直接预览当前工作副本的匹配项，返回时保留查找位置和草稿", () => {
+    const { window, document, events, text, button, reply } = open();
+    button("locatePaths").click();
+    const input = document.querySelector<HTMLInputElement>("#pathQuery")!;
+    const preview = button("locPreview");
+    const list = document.querySelector(".list")!;
+    const search = (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new window.Event("input"));
+    };
+    assert.ok(preview?.disabled);
+    assert.equal(preview.type, "button");
+    assert.equal(
+      preview.getAttribute("aria-label"),
+      l10n.t("Preview current match")
+    );
+    search("missing");
+    assert.ok(preview.disabled);
+    search("a&b");
+    input.dispatchEvent(new window.CompositionEvent("compositionstart"));
+    preview.click();
+    assert.equal(events.length, 0);
+    input.dispatchEvent(new window.CompositionEvent("compositionend"));
+    input.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })
+    );
+    list.scrollTop = 75;
+    preview.click();
+    preview.click();
+    list.querySelector<HTMLButtonElement>(".preview")!.click();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].command, "previewFile");
+    assert.equal(events[0].file, groups[1].paths[0]);
+    text.focus();
+    reply("restorePreviewFocus");
+    assert.equal(document.activeElement, preview);
+    assert.equal(list.scrollTop, 75);
+    assert.equal(input.value, "a&b");
+    assert.equal(document.getElementById("locCount")!.textContent, "2 / 2");
+    assert.equal(text.value, original);
+    button("locPrev").click();
+    preview.click();
+    assert.equal(events[1].file, groups[0].paths[0]);
+    button("locClose").click();
+    reply("restorePreviewFocus");
+    assert.equal(document.activeElement, button("locatePaths"));
+    assert.equal(events.length, 2);
+    window.close();
+  });
+
   test("窄窗口查找避开过高的组标题，退出还原内外滚动位置", () => {
     const { window, document, button } = open();
     const form = document.querySelector("form")!;

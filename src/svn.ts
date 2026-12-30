@@ -1,7 +1,5 @@
 import * as cp from "child_process";
-import { EventEmitter } from "events";
-import * as proc from "process";
-import { Readable } from "stream";
+import { EventEmitter, once } from "events";
 import {
   ConstructorPolicy,
   ICpOptions,
@@ -14,7 +12,6 @@ import { resolveSvnTimeout } from "./helpers/timeouts";
 import { parseInfoXml } from "./parser/infoParser";
 import SvnError from "./svnError";
 import { Repository } from "./svnRepository";
-import { dispose, IDisposable, toDisposable } from "./util";
 import { iconv } from "./vscodeModules";
 
 export const svnErrorCodes: { [key: string]: string } = {
@@ -53,26 +50,44 @@ function getSvnErrorCode(stderr: string): string | undefined {
   return void 0;
 }
 
-/**
- * Kill a spawned svn process. On Windows `ChildProcess.kill()` does not always
- * terminate the whole tree and a stuck svn.exe may survive it, so fall back to
- * `taskkill /T /F`, which also kills children.
- */
-function killProcess(child: cp.ChildProcess): void {
-  if (child.pid === undefined) {
+/** 只处理 runCommand 启动的进程。POSIX 子进程独占进程组，不能只杀等待中的外层 shell。 */
+export function killProcess(
+  child: cp.ChildProcess,
+  platform: NodeJS.Platform = process.platform,
+  spawn: (
+    command: string,
+    args: string[],
+    options: cp.SpawnSyncOptions
+  ) => { status: number | null } = cp.spawnSync,
+  killGroup: (pid: number, signal: NodeJS.Signals) => unknown = (pid, signal) =>
+    process.kill(pid, signal)
+): void {
+  const pid = child.pid;
+  if (!pid || pid <= 1) return;
+  if (platform !== "win32") {
+    try {
+      killGroup(-pid, "SIGKILL");
+    } catch {
+      // 进程组可能恰好已退出。
+    }
     return;
   }
-
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  let taskkillOk = false;
   try {
-    if (process.platform === "win32") {
-      cp.spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-        windowsHide: true
-      });
-    } else {
-      child.kill("SIGKILL");
-    }
+    const result = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
+      windowsHide: true
+    });
+    taskkillOk = result.status === 0;
   } catch {
-    // The process may already be gone; nothing left to do.
+    // 找不到或无法启动 taskkill 时仍尝试终止直接子进程。
+  }
+  if (!taskkillOk) {
+    try {
+      child.kill();
+    } catch {
+      // 进程可能恰好已退出。
+    }
   }
 }
 
@@ -123,25 +138,24 @@ export class Svn {
     this._onOutput.emit("log", output);
   }
 
-  public async exec(
+  private async runCommand(
     cwd: string,
-    args: any[],
-    options: ICpOptions = {}
-  ): Promise<IExecutionResult> {
+    command: string[],
+    options: ICpOptions
+  ) {
     if (cwd) {
       this.lastCwd = cwd;
-      options.cwd = cwd;
     }
 
     if (options.log !== false) {
-      const argsOut = args.map(arg => (/ |^$/.test(arg) ? `'${arg}'` : arg));
+      const argsOut = command.map(arg => (/ |^$/.test(arg) ? `'${arg}'` : arg));
       this.logOutput(
         `[${this.lastCwd.split(/[\\\/]+/).pop()}]$ svn ${argsOut.join(" ")}\n`
       );
     }
 
-    // Capture command name before adding credentials to args
-    const svnCommand = args[0];
+    // 不修改调用方的参数，重试时不能重复追加选项。
+    const args = [...command];
 
     if (options.username) {
       args.push("--username", options.username);
@@ -161,155 +175,114 @@ export class Svn {
     // Force non interactive environment
     args.push("--non-interactive");
 
-    let encoding: string | undefined | null = options.encoding;
-    delete options.encoding;
-
-    // SVN with '--xml' always return 'UTF-8', and jschardet detects this encoding: 'TIS-620'
-    if (args.includes("--xml")) {
-      encoding = "utf8";
-    }
-
-    const defaults: cp.SpawnOptions = {
-      env: proc.env
-    };
-    if (cwd) {
-      defaults.cwd = cwd;
-    }
-
-    defaults.env = Object.assign({}, proc.env, options.env || {}, {
-      LC_ALL: "en_US.UTF-8",
-      LANG: "en_US.UTF-8"
-    });
-
-    const process = cp.spawn(this._svnPath, args, defaults);
-
-    const disposables: IDisposable[] = [];
-
-    const once = (
-      ee: NodeJS.EventEmitter,
-      name: string,
-      fn: (...args: any[]) => void
-    ) => {
-      ee.once(name, fn);
-      disposables.push(toDisposable(() => ee.removeListener(name, fn)));
-    };
-
-    const on = (
-      ee: NodeJS.EventEmitter,
-      name: string,
-      fn: (...args: any[]) => void
-    ) => {
-      ee.on(name, fn);
-      disposables.push(toDisposable(() => ee.removeListener(name, fn)));
-    };
-
-    const signal = options.signal;
-    // 记录“是我们杀的”：进程被杀后 `signal.aborted` 通常仍为真，但监听器
-    // 在 await 结束后就被 dispose 了，先落一个局部标志，让下面的结果判断
-    // 不依赖调用时序。
-    let cancelled = false;
-    if (signal) {
-      const abort = () => {
-        cancelled = true;
-        // 与超时同一条路：Windows 上 `cmd /c` 直接 kill 只杀掉外层，
-        // 真正的 svn 子进程会留下来继续占着工作副本的锁。
-        killProcess(process);
-      };
-
-      if (signal.aborted) {
-        abort();
-      } else {
-        signal.addEventListener("abort", abort, { once: true });
-        disposables.push(
-          toDisposable(() => signal.removeEventListener("abort", abort))
-        );
-      }
-    }
-
-    // A hung svn process (a Windows working copy lock held by another tool, or
-    // a `--show-updates` call to an unreachable server) would otherwise keep
-    // its promise pending forever. Every operation that awaits it then never
-    // ends, `operations.isIdle()` stays false and automatic refresh silently
-    // stops working until the window is reloaded. Kill it after the
-    // configurable budget (local / network / status categories); an explicit
-    // `options.timeout` still wins, and `0` disables the timeout.
-    let timedOut = false;
-    const timeoutMs = options.timeout ?? resolveSvnTimeout(args);
-    const timeoutHandle =
-      timeoutMs > 0
-        ? setTimeout(() => {
-            timedOut = true;
-            killProcess(process);
-          }, timeoutMs)
-        : undefined;
-    const clearTimeoutHandle = () => {
-      if (timeoutHandle !== undefined) {
-        clearTimeout(timeoutHandle);
-      }
-    };
-    disposables.push(toDisposable(clearTimeoutHandle));
-
-    // When the process is killed because we aborted, the `error` event can win
-    // the race against `exit`; let `exit` resolve in that case so the abort
-    // path below decides the outcome instead of an unrelated spawn error.
-    const aborted = () => cancelled || signal?.aborted === true;
-
-    const [exitCode, stdout, stderrBuf] = await Promise.all<any>([
-      new Promise<number>((resolve, reject) => {
-        once(process, "error", (error: Error) => {
-          if (aborted()) {
-            resolve(-1);
-          } else {
-            reject(error);
-          }
-        });
-        once(process, "exit", resolve);
-      }),
-      new Promise<Buffer>(resolve => {
-        const buffers: Buffer[] = [];
-        const onStdout = options.onStdout;
-        on(process.stdout as Readable, "data", (b: Buffer) => {
-          buffers.push(b);
-          if (onStdout) {
-            onStdout(b);
-          }
-        });
-        once(process.stdout as Readable, "close", () =>
-          resolve(Buffer.concat(buffers))
-        );
-      }),
-      // Keep stderr as raw bytes here: it is decoded below with the same
-      // encoding as stdout. Decoding early as UTF-8 mangled the localized
-      // error messages a GBK-locale svn.exe prints on Chinese Windows.
-      new Promise<Buffer>(resolve => {
-        const buffers: Buffer[] = [];
-        on(process.stderr as Readable, "data", (b: Buffer) => buffers.push(b));
-        once(process.stderr as Readable, "close", () =>
-          resolve(Buffer.concat(buffers))
-        );
-      })
-    ]);
-
-    clearTimeoutHandle();
-    dispose(disposables);
-
-    if (timedOut) {
-      throw new SvnError({
-        message: `svn ${svnCommand} timed out after ${timeoutMs}ms`,
-        svnErrorCode: svnErrorCodes.TimedOut
-      });
-    }
-
-    // An abort kills the process, so it exits non-zero; without this check the
-    // caller would see it as an ordinary SVN failure and show an error for
-    // what the user asked for. `signal.aborted` is checked rather than the exit
-    // code because svn may also fail on its own at the moment it is killed.
-    if (aborted()) {
-      throw new SvnError({
+    const svnCommand = command[0];
+    const { signal, onStdout } = options;
+    const cancelled = () =>
+      new SvnError({
         message: `svn ${svnCommand} was cancelled`,
         svnErrorCode: svnErrorCodes.Cancelled,
         svnCommand
       });
+    if (signal?.aborted) throw cancelled();
+
+    const timeoutMs = options.timeout ?? resolveSvnTimeout(args);
+    const child = cp.spawn(this.svnPath, args, {
+      cwd: cwd || undefined,
+      detached: process.platform !== "win32",
+      env: {
+        ...process.env,
+        ...options.env,
+        LC_ALL: "en_US.UTF-8",
+        LANG: "en_US.UTF-8"
+      }
+    });
+    let interruption: SvnError | undefined;
+    let callbackFailed = false;
+    let callbackError: unknown;
+    let callbackRetry: NodeJS.Timeout | undefined;
+    const stop = (reason: SvnError) => {
+      if (interruption) return;
+      if (callbackFailed) {
+        // 保留回调抛出的原始错误：再次终止即可，不覆盖原因。
+        killProcess(child);
+        return;
+      }
+      interruption = reason;
+      killProcess(child);
+    };
+    const abort = () => stop(cancelled());
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(
+            () =>
+              stop(
+                new SvnError({
+                  message: `svn ${svnCommand} timed out after ${timeoutMs}ms`,
+                  svnErrorCode: svnErrorCodes.TimedOut,
+                  svnCommand
+                })
+              ),
+            timeoutMs
+          )
+        : undefined;
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    const readOut = (chunk: Buffer) => {
+      stdout.push(chunk);
+      if (callbackFailed) return;
+      try {
+        onStdout?.(chunk);
+      } catch (error) {
+        // 回调在 data 事件中同步抛错不能变成未捕获异常；终止进程并保留最先的失败原因。
+        if (interruption) return;
+        callbackFailed = true;
+        callbackError = error;
+        killProcess(child);
+        callbackRetry = setTimeout(() => {
+          if (child.exitCode === null) killProcess(child);
+        }, 2000);
+        callbackRetry.unref?.();
+      }
+    };
+    const readErr = (chunk: Buffer) => stderr.push(chunk);
+    child.stdout.on("data", readOut);
+    child.stderr.on("data", readErr);
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      // close 在两条输出流关闭后才触发；启动失败时 once 会以原始错误拒绝。
+      const [exitCode] = await once(child, "close");
+      if (interruption) throw interruption;
+      if (callbackFailed) throw callbackError;
+      return {
+        exitCode: exitCode ?? -1,
+        stdout: Buffer.concat(stdout),
+        stderrBuf: Buffer.concat(stderr)
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (callbackRetry) clearTimeout(callbackRetry);
+      signal?.removeEventListener("abort", abort);
+      child.stdout.off("data", readOut);
+      child.stderr.off("data", readErr);
+    }
+  }
+
+  public async exec(
+    cwd: string,
+    args: any[],
+    options: ICpOptions = {}
+  ): Promise<IExecutionResult> {
+    const svnCommand = args[0];
+    const { exitCode, stdout, stderrBuf } = await this.runCommand(
+      cwd,
+      args,
+      options
+    );
+    let encoding: string | undefined | null = options.encoding;
+
+    // SVN with '--xml' always return 'UTF-8', and jschardet detects this encoding: 'TIS-620'
+    if (args.includes("--xml")) {
+      encoding = "utf8";
     }
 
     if (!encoding) {
@@ -376,155 +349,11 @@ export class Svn {
     args: any[],
     options: ICpOptions = {}
   ): Promise<BufferResult> {
-    if (cwd) {
-      this.lastCwd = cwd;
-      options.cwd = cwd;
-    }
-
-    if (options.log !== false) {
-      const argsOut = args.map(arg => (/ |^$/.test(arg) ? `'${arg}'` : arg));
-      this.logOutput(
-        `[${this.lastCwd.split(/[\\\/]+/).pop()}]$ svn ${argsOut.join(" ")}\n`
-      );
-    }
-
-    if (options.username) {
-      args.push("--username", options.username);
-    }
-    if (options.password) {
-      args.push("--password", options.password);
-    }
-
-    if (options.username || options.password) {
-      // Configuration format: FILE:SECTION:OPTION=[VALUE]
-      // Disable password store
-      args.push("--config-option", "config:auth:password-stores=");
-      // Disable store auth credentials
-      args.push("--config-option", "servers:global:store-auth-creds=no");
-    }
-
-    // Force non interactive environment
-    args.push("--non-interactive");
-
-    const defaults: cp.SpawnOptions = {
-      env: proc.env
-    };
-    if (cwd) {
-      defaults.cwd = cwd;
-    }
-
-    defaults.env = Object.assign({}, proc.env, options.env || {}, {
-      LC_ALL: "en_US.UTF-8",
-      LANG: "en_US.UTF-8"
-    });
-
-    const process = cp.spawn(this.svnPath, args, defaults);
-
-    const disposables: IDisposable[] = [];
-
-    // Same rationale as `exec`: a hung `svn cat` or `svn diff` would leave the
-    // promise pending forever and keep the corresponding operation counted.
-    // Uses the same configurable timeout categories, with an explicit
-    // `options.timeout` taking precedence.
-    let timedOut = false;
-    const timeoutMs = options.timeout ?? resolveSvnTimeout(args);
-    const timeoutHandle =
-      timeoutMs > 0
-        ? setTimeout(() => {
-            timedOut = true;
-            killProcess(process);
-          }, timeoutMs)
-        : undefined;
-    const clearTimeoutHandle = () => {
-      if (timeoutHandle !== undefined) {
-        clearTimeout(timeoutHandle);
-      }
-    };
-    disposables.push(toDisposable(clearTimeoutHandle));
-
-    const once = (
-      ee: NodeJS.EventEmitter,
-      name: string,
-      fn: (...args: any[]) => void
-    ) => {
-      ee.once(name, fn);
-      disposables.push(toDisposable(() => ee.removeListener(name, fn)));
-    };
-
-    const on = (
-      ee: NodeJS.EventEmitter,
-      name: string,
-      fn: (...args: any[]) => void
-    ) => {
-      ee.on(name, fn);
-      disposables.push(toDisposable(() => ee.removeListener(name, fn)));
-    };
-
-    // Same cancellation contract as `exec`: aborting kills the process tree
-    // and the caller sees `ECANCELLED` instead of a generic failure.
-    const signal = options.signal;
-    let cancelled = false;
-    if (signal) {
-      const abort = () => {
-        cancelled = true;
-        killProcess(process);
-      };
-
-      if (signal.aborted) {
-        abort();
-      } else {
-        signal.addEventListener("abort", abort, { once: true });
-        disposables.push(
-          toDisposable(() => signal.removeEventListener("abort", abort))
-        );
-      }
-    }
-    const aborted = () => cancelled || signal?.aborted === true;
-
-    const [exitCode, stdout, stderrBuf] = await Promise.all<any>([
-      new Promise<number>((resolve, reject) => {
-        once(process, "error", (error: Error) => {
-          if (aborted()) {
-            resolve(-1);
-          } else {
-            reject(error);
-          }
-        });
-        once(process, "exit", resolve);
-      }),
-      new Promise<Buffer>(resolve => {
-        const buffers: Buffer[] = [];
-        on(process.stdout as Readable, "data", (b: Buffer) => buffers.push(b));
-        once(process.stdout as Readable, "close", () =>
-          resolve(Buffer.concat(buffers))
-        );
-      }),
-      new Promise<Buffer>(resolve => {
-        const buffers: Buffer[] = [];
-        on(process.stderr as Readable, "data", (b: Buffer) => buffers.push(b));
-        once(process.stderr as Readable, "close", () =>
-          resolve(Buffer.concat(buffers))
-        );
-      })
-    ]);
-
-    clearTimeoutHandle();
-    dispose(disposables);
-
-    if (timedOut) {
-      throw new SvnError({
-        message: `svn ${args[0]} timed out after ${timeoutMs}ms`,
-        svnErrorCode: svnErrorCodes.TimedOut
-      });
-    }
-
-    if (aborted()) {
-      throw new SvnError({
-        message: `svn ${args[0]} was cancelled`,
-        svnErrorCode: svnErrorCodes.Cancelled,
-        svnCommand: args[0]
-      });
-    }
+    const { exitCode, stdout, stderrBuf } = await this.runCommand(
+      cwd,
+      args,
+      options
+    );
 
     // stderr is text in the process locale even though stdout stays raw here.
     let stderrEncoding = encodeUtil.detectEncoding(stderrBuf) || "utf8";
