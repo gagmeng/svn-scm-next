@@ -100,6 +100,9 @@ suite("临时仓库批量提交", () => {
     await manager.tryOpenRepository(cwd);
     const repo = manager.getRepository(checkout)!;
     opened.push(repo);
+    // 打开仓库约 1 秒后后台远端检查也会经由 updateModelState(true) 进入并占用操作计数，
+    // 本用例只统计提交后的本地刷新，因此关闭该仓库的自动远端检查（与 incomingChanges 测试一致）。
+    Object.defineProperty(repo, "remotePollingEnabled", { value: false });
     repo.stagedUris.add(repo.normalizeStageKey(target));
     await repo.updateModelState();
     repo.inputBox.value = "commit once";
