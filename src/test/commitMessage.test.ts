@@ -3,6 +3,7 @@ import * as path from "path";
 import { JSDOM } from "jsdom";
 import { l10n } from "vscode";
 import { renderCommitMessageHtml } from "../commitMessageHtml";
+import { getCommitAiStrings } from "../ai/commitMessageAi";
 import type { CommitGroup } from "../helpers/commitPaths";
 
 suite("提交窗口", () => {
@@ -546,6 +547,454 @@ suite("提交窗口", () => {
     button("cancel").click();
     reply("setMessage", "late");
     assert.equal(text.value, "first");
+    window.close();
+  });
+});
+
+suite("提交窗口 AI 生成", () => {
+  const root = path.resolve("repo-A", "wc");
+  const plan: CommitGroup[] = [
+    {
+      root,
+      paths: [path.join(root, "src", "a.ts"), path.join(root, "src", "b.ts")]
+    }
+  ];
+  const texts = getCommitAiStrings();
+
+  function openAi(options: {
+    message?: string;
+    plan?: readonly CommitGroup[];
+    aiEnabled?: boolean;
+    modelName?: string;
+  }) {
+    const events: Array<{
+      command: string;
+      message?: string;
+      file?: string;
+      requestId?: number;
+    }> = [];
+    const html = renderCommitMessageHtml({
+      styleUri: "vscode-resource:/commit-message.css",
+      cspSource: "vscode-resource:",
+      nonce: "abc",
+      message: options.message ?? "",
+      groups: options.plan ?? plan,
+      aiEnabled: options.aiEnabled ?? true,
+      modelName: options.modelName
+    });
+    const { window } = new JSDOM(html, {
+      runScripts: "dangerously",
+      beforeParse(w) {
+        Object.assign(w, {
+          acquireVsCodeApi: () => ({
+            postMessage: (event: any) => events.push(event)
+          })
+        });
+      }
+    });
+    const document = window.document;
+    const text = document.querySelector("textarea")!;
+    const button = (id: string) =>
+      document.querySelector<HTMLButtonElement>(`#${id}`)!;
+    const node = (id: string) => document.getElementById(id)!;
+    const post = (data: Record<string, unknown>) =>
+      window.dispatchEvent(new window.MessageEvent("message", { data }));
+    const reply = (command: string, message?: string) =>
+      post({ command, message });
+    const aiState = (enabled: boolean, modelName?: string, version?: number) =>
+      post({ command: "aiState", enabled, modelName, version });
+    const lastRequestId = () =>
+      events.filter(e => e.command === "generateAiCommitMessage").at(-1)
+        ?.requestId;
+    const aiChunk = (value: string, requestId = lastRequestId()) =>
+      post({ command: "aiChunk", text: value, requestId });
+    const aiDone = (
+      result: Record<string, unknown>,
+      requestId = lastRequestId()
+    ) => post({ command: "aiDone", result, requestId });
+    const type = (value: string) => {
+      text.value = value;
+      text.dispatchEvent(new window.Event("input", { bubbles: true }));
+    };
+    const commands = () => events.map(event => event.command);
+    return {
+      html,
+      window,
+      document,
+      text,
+      events,
+      button,
+      node,
+      reply,
+      aiState,
+      aiChunk,
+      aiDone,
+      type,
+      commands
+    };
+  }
+
+  test("AI 关闭或没有路径时隐藏或禁用生成按钮，开启后恢复", () => {
+    const off = openAi({ aiEnabled: false });
+    assert.ok(off.button("aiGenerate").hidden);
+    assert.ok(off.node("aiStatus").hidden);
+    off.button("aiGenerate").click();
+    assert.equal(off.events.length, 0);
+    off.aiState(true, "Model A");
+    assert.ok(!off.button("aiGenerate").hidden);
+    assert.equal(off.button("aiGenerateLabel").textContent, texts.generate);
+    off.button("aiGenerate").click();
+    assert.equal(off.events.length, 1);
+    assert.equal(off.events[0].command, "generateAiCommitMessage");
+    off.window.close();
+
+    const empty = openAi({ plan: [] });
+    assert.ok(empty.button("aiGenerate").hidden);
+    assert.ok(empty.button("commit").disabled);
+
+    const on = openAi({ modelName: "Local Model" });
+    assert.ok(!on.button("aiGenerate").hidden);
+    assert.equal(on.node("aiStatus").hidden, true);
+    assert.equal(
+      on.button("aiGenerate").getAttribute("title"),
+      texts.generateTitle
+    );
+    on.window.close();
+  });
+
+  test("空草稿生成：流式写入编辑器，用户输入后不再覆盖，结束后显示模型和提示", () => {
+    const { window, text, button, node, events, aiChunk, aiDone, type } =
+      openAi({
+        plan: [{ root, paths: [plan[0].paths[0]] }],
+        modelName: "Local Model"
+      });
+    button("aiGenerate").click();
+    assert.deepStrictEqual(
+      events.map(e => e.command),
+      ["generateAiCommitMessage"]
+    );
+    assert.equal(button("aiGenerate").disabled, true);
+    assert.equal(button("aiGenerateLabel").textContent, texts.regenerate);
+    assert.ok(!node("aiStatus").hidden);
+    assert.equal(node("aiStatus").dataset.kind, "generating");
+    assert.ok(!node("aiSpinner").hidden);
+    assert.ok(!node("aiStop").hidden);
+    assert.equal(
+      node("aiStatusText").textContent,
+      texts.generatingWith.replace("{0}", "Local Model")
+    );
+    assert.ok(button("commit").disabled);
+
+    aiChunk("feat: add ");
+    assert.equal(text.value, "feat: add ");
+    aiChunk("feat: add widget");
+    assert.equal(text.value, "feat: add widget");
+    type("feat: add widget\n\nUser edit");
+    aiChunk("feat: add widget and more");
+    assert.equal(text.value, "feat: add widget\n\nUser edit");
+
+    aiDone({
+      status: "done",
+      text: "feat: add widget and more",
+      modelName: "Model B",
+      truncated: true,
+      skippedBinary: ["logo.png"]
+    });
+    // 用户已改动，生成结果不再覆盖编辑器
+    assert.equal(text.value, "feat: add widget\n\nUser edit");
+    assert.equal(button("aiGenerateLabel").textContent, texts.regenerate);
+    assert.equal(
+      node("aiStatusText").textContent,
+      texts.aiGenerated + " · Model B"
+    );
+    const notice = node("aiNotice").textContent!;
+    assert.ok(notice.includes(texts.truncated));
+    assert.ok(notice.includes(texts.binarySkipped.replace("{0}", "logo.png")));
+    assert.ok(node("aiSpinner").hidden);
+    assert.ok(node("aiStop").hidden);
+    assert.ok(node("aiRetry").hidden);
+    assert.ok(node("aiSettings").hidden);
+    window.close();
+  });
+
+  test("流式结束后最终文本写入空编辑器，光标保留在末尾；已有草稿时提供比较区", () => {
+    const empty = openAi({ message: "" });
+    empty.button("aiGenerate").click();
+    empty.aiChunk("feat: one");
+    empty.aiDone({ status: "done", text: "feat: one\nbody", modelName: "M" });
+    assert.equal(empty.text.value, "feat: one\nbody");
+    assert.equal(
+      empty.node("aiStatusText").textContent,
+      texts.aiGenerated + " · M"
+    );
+    assert.ok(empty.node("historyChoice").hidden);
+    empty.window.close();
+
+    const draft = openAi({ message: "手写草稿" });
+    draft.button("aiGenerate").click();
+    assert.ok(draft.node("historyChoice").hidden);
+    draft.aiChunk("feat: AI");
+    assert.equal(draft.text.value, "手写草稿");
+    draft.aiDone({ status: "done", text: "feat: AI generated" });
+    assert.ok(draft.button("commit").disabled);
+    assert.equal(draft.text.value, "手写草稿");
+    assert.ok(!draft.node("historyChoice").hidden);
+    assert.equal(draft.node("candidateLabel").textContent, texts.aiCandidate);
+    assert.equal(draft.node("candidate").textContent, "feat: AI generated");
+    assert.equal(draft.node("question").textContent, texts.replaceQuestion);
+    assert.equal(draft.button("replaceDraft").textContent, texts.replaceAi);
+    assert.equal(draft.document.activeElement, draft.button("replaceDraft"));
+    assert.ok(draft.button("commit").disabled);
+    assert.equal(draft.node("aiStatusText").textContent, texts.aiGenerated);
+
+    draft.window.close();
+  });
+
+  test("已有草稿：保留草稿清除 AI 状态，替换后可恢复原草稿，Escape 关闭比较区", () => {
+    const { window, text, button, node, aiChunk, aiDone, document } = openAi({
+      message: "手写草稿",
+      modelName: "Local Model"
+    });
+    button("aiGenerate").click();
+    aiChunk("ignore");
+    aiDone({
+      status: "done",
+      text: "feat: AI generated",
+      modelName: "Local Model"
+    });
+    assert.ok(!node("historyChoice").hidden);
+    button("keepDraft").click();
+    assert.ok(node("historyChoice").hidden);
+    assert.ok(node("aiStatus").hidden);
+    assert.equal(text.value, "手写草稿");
+    assert.equal(document.activeElement, text);
+
+    button("aiGenerate").click();
+    aiChunk("ignore");
+    aiDone({
+      status: "done",
+      text: "feat: AI generated",
+      modelName: "Local Model"
+    });
+    button("replaceDraft").click();
+    assert.equal(text.value, "feat: AI generated");
+    assert.ok(node("historyChoice").hidden);
+    assert.ok(!button("restoreDraft").hidden);
+    assert.equal(
+      node("aiStatusText").textContent,
+      texts.aiGenerated + " · Local Model"
+    );
+    button("restoreDraft").click();
+    assert.equal(text.value, "手写草稿");
+    assert.ok(button("restoreDraft").hidden);
+
+    button("aiGenerate").click();
+    aiDone({ status: "done", text: "feat: AI generated" });
+    const keep = button("keepDraft");
+    keep.focus();
+    const escape = new window.KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true
+    });
+    keep.dispatchEvent(escape);
+    assert.ok(escape.defaultPrevented);
+    assert.ok(node("historyChoice").hidden);
+    assert.equal(text.value, "手写草稿");
+    window.close();
+  });
+
+  test("停止、重试与 Escape：生成中可停止或重试，配置错误打开 AI 模型设置", () => {
+    const { window, button, node, events, aiDone, aiState, text } = openAi({
+      message: "draft",
+      modelName: "Local Model"
+    });
+    button("aiGenerate").click();
+    button("aiStop").click();
+    assert.deepStrictEqual(
+      events.map(e => e.command),
+      ["generateAiCommitMessage", "stopAiCommitMessage"]
+    );
+    assert.strictEqual(events[1].requestId, events[0].requestId);
+    aiDone({ status: "stopped" });
+    assert.equal(node("aiStatusText").textContent, texts.stopped);
+    assert.ok(!node("aiRetry").hidden);
+    assert.ok(node("aiSettings").hidden);
+    assert.equal(text.value, "draft");
+
+    button("aiRetry").click();
+    assert.equal(events.at(-1)!.command, "generateAiCommitMessage");
+    button("aiStop").click();
+    aiDone({ status: "stopped" });
+
+    button("aiGenerate").click();
+    const escape = new window.KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true
+    });
+    text.dispatchEvent(escape);
+    assert.ok(escape.defaultPrevented);
+    assert.equal(events.at(-1)!.command, "stopAiCommitMessage");
+    assert.strictEqual(events.at(-1)!.requestId, events.at(-2)!.requestId);
+    aiDone({ status: "stopped" });
+
+    button("aiRetry").click();
+    aiDone({
+      status: "error",
+      configError: true,
+      error: texts.modelSettingsHint
+    });
+    assert.equal(node("aiStatusText").textContent, texts.modelSettingsHint);
+    assert.ok(!node("aiSettings").hidden);
+    assert.ok(node("aiRetry").hidden);
+    button("aiSettings").click();
+    assert.equal(events.at(-1)!.command, "openAiSettings");
+
+    // 配置变更后禁用 AI：生成中回 idle 并隐藏按钮，迟到的结果被忽略
+    button("aiRetry").click();
+    aiState(false);
+    assert.ok(button("aiGenerate").hidden);
+    aiDone({ status: "done", text: "late" });
+    assert.equal(text.value, "draft");
+    assert.ok(node("aiStatusText").hidden);
+    window.close();
+  });
+
+  test("关闭后立即重启，旧分片、结果和配置都不能影响新一轮", () => {
+    const { window, button, text, node, events, aiChunk, aiDone, aiState } =
+      openAi({ modelName: "旧模型" });
+    button("aiGenerate").click();
+    const first = events.at(-1)!.requestId;
+    assert.ok(Number.isSafeInteger(first));
+    aiState(false, undefined, 2);
+    aiState(true, "旧模型", 1);
+    assert.ok(button("aiGenerate").hidden && node("aiStatus").hidden);
+    assert.ok(!button("commit").disabled);
+    aiState(true, "新模型", 3);
+    button("aiGenerate").click();
+    const second = events.at(-1)!.requestId;
+    assert.ok(Number.isSafeInteger(second));
+    assert.notStrictEqual(first, second);
+
+    aiChunk("旧分片", first);
+    assert.equal(text.value, "");
+    aiChunk("新分片", second);
+    aiState(false, undefined, 2);
+    aiDone({ status: "done", text: "旧结果", modelName: "旧模型" }, first);
+    aiDone({ status: "stopped" }, first);
+    aiDone({ status: "error", error: "旧错误" }, first);
+    assert.equal(text.value, "新分片");
+    assert.equal(node("aiStatus").dataset.kind, "generating");
+    assert.equal(
+      node("aiStatusText").textContent,
+      texts.generatingWith.replace("{0}", "新模型")
+    );
+    assert.ok(button("commit").disabled && node("historyChoice").hidden);
+    aiDone({ status: "done", text: "新结果" }, second);
+    assert.equal(text.value, "新结果");
+    assert.ok(!button("commit").disabled);
+    window.close();
+  });
+
+  test("关闭保留已写入的分片，重新生成也尊重用户清空草稿的操作", () => {
+    const { window, button, text, node, aiChunk, aiDone, aiState, type } =
+      openAi({});
+    button("aiGenerate").click();
+    aiChunk("已写入的部分");
+    aiState(false);
+    aiChunk("迟到分片");
+    assert.equal(text.value, "已写入的部分");
+    aiState(true);
+    button("aiGenerate").click();
+    aiChunk("新分片");
+    assert.equal(text.value, "已写入的部分");
+    type("");
+    aiDone({ status: "done", text: "新结果" });
+    assert.equal(text.value, "");
+    assert.ok(!node("historyChoice").hidden);
+    assert.equal(node("candidate").textContent, "新结果");
+    button("keepDraft").click();
+    assert.equal(text.value, "");
+    window.close();
+  });
+
+  test("没有进行中生成时的迟到 aiDone 被忽略；改过后重生成改为比较区", () => {
+    const { window, text, button, node, aiDone, type } = openAi({
+      message: ""
+    });
+    // 没有进行中的生成，迟到的结果不影响状态
+    aiDone({ status: "done", text: "late" });
+    assert.equal(text.value, "");
+    assert.ok(node("aiStatus").hidden);
+
+    button("aiGenerate").click();
+    aiDone({ status: "done", text: "feat: first", modelName: "M" });
+    assert.equal(text.value, "feat: first");
+    assert.ok(node("historyChoice").hidden);
+
+    // 原样保留 AI 文本改标题后重生成：新结果放到比较区而不是覆盖
+    type("feat: first\n\nedited by user");
+    button("aiGenerate").click();
+    aiDone({ status: "done", text: "feat: second", modelName: "M" });
+    assert.equal(text.value, "feat: first\n\nedited by user");
+    assert.ok(!node("historyChoice").hidden);
+    assert.equal(node("candidate").textContent, "feat: second");
+    window.close();
+  });
+
+  test("空结果按错误展示；普通错误可重试且不提交", () => {
+    const { window, button, node, aiDone, commands, text } = openAi({
+      message: ""
+    });
+    button("aiGenerate").click();
+    aiDone({ status: "done", text: "   " });
+    assert.equal(node("aiStatusText").textContent, texts.noText);
+    assert.equal(node("aiStatus").dataset.kind, "error");
+    assert.ok(!button("aiGenerate").disabled);
+    assert.equal(text.value, "");
+    button("aiGenerate").click();
+    aiDone({ status: "error", error: "boom" });
+    assert.equal(node("aiStatusText").textContent, "boom");
+    assert.ok(!node("aiRetry").hidden);
+    assert.ok(node("aiSettings").hidden);
+    assert.ok(!button("commit").disabled);
+    node("aiRetry").click();
+    assert.deepStrictEqual(commands(), [
+      "generateAiCommitMessage",
+      "generateAiCommitMessage",
+      "generateAiCommitMessage"
+    ]);
+    assert.ok(!commands().includes("commit"));
+    window.close();
+  });
+
+  test("普通错误缺省显示请求失败文案；截断与二进制提示只在完成时出现", () => {
+    const { window, node, button, aiDone } = openAi({
+      message: "",
+      modelName: "Local Model"
+    });
+    button("aiGenerate").click();
+    aiDone({ status: "error" });
+    assert.equal(node("aiStatusText").textContent, texts.requestFailed);
+    button("aiGenerate").click();
+    aiDone({
+      status: "done",
+      text: "feat: long diff",
+      truncated: true,
+      skippedBinary: []
+    });
+    assert.equal(node("aiNotice").textContent, texts.truncated);
+    button("aiGenerate").click();
+    aiDone({
+      status: "done",
+      text: "feat: two binaries",
+      skippedBinary: ["a.png", "b.png"]
+    });
+    assert.equal(
+      node("aiNotice").textContent,
+      texts.binarySkipped.replace("{0}", "a.png, b.png")
+    );
     window.close();
   });
 });

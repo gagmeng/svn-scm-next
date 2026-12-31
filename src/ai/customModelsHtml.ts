@@ -45,6 +45,12 @@ export const UI_ICONS: Record<string, string> = {
   ),
   link: uiIcon(
     '<path d="M8.5 11.5l3-3"/><path d="M7 13l-1.2 1.2a3 3 0 01-4.2-4.2L4.8 7.6a3 3 0 014.2 0"/><path d="M13 7l1.2-1.2a3 3 0 014.2 4.2l-3.2 3.2a3 3 0 01-4.2 0"/>'
+  ),
+  upload: uiIcon(
+    '<path d="M10 12.5V3.5M6.5 7L10 3.5 13.5 7"/><path d="M4 12.5v2.2a1.3 1.3 0 001.3 1.3h9.4a1.3 1.3 0 001.3-1.3v-2.2"/>'
+  ),
+  download: uiIcon(
+    '<path d="M10 3.5v9M6.5 9l3.5 3.5L13.5 9"/><path d="M4 12.5v2.2a1.3 1.3 0 001.3 1.3h9.4a1.3 1.3 0 001.3-1.3v-2.2"/>'
   )
 };
 
@@ -91,6 +97,84 @@ export function buildPanelTexts(): Record<string, string> {
     ),
     addModel: l10n.t("Add Model"),
     addModelHint: l10n.t("Configure a new custom model"),
+    importModels: l10n.t("Import"),
+    importModelsHint: l10n.t("Import custom models from a JSON file"),
+    exportModels: l10n.t("Export"),
+    exportModelsHint: l10n.t("Export custom models to a JSON file"),
+    exportTitle: l10n.t("Export AI Configuration"),
+    exportBody: l10n.t(
+      "Export {0} custom model(s) to a JSON file. The current model selection is included when it is part of the export."
+    ),
+    exportIncludeKeys: l10n.t("Include API keys (plain text)"),
+    exportKeysWarning: l10n.t(
+      "API keys are written to the file in plain text. Keep the file private and do not commit it to a repository."
+    ),
+    exportKeysOmitted: l10n.t(
+      "API keys are not exported. Keys can only be reused for the same ID and service origin."
+    ),
+    exportOk: l10n.t("Export"),
+    exportedModels: l10n.t("Exported {0} model(s)."),
+    exportFailed: l10n.t("Could not export the AI configuration."),
+    exportEmpty: l10n.t("No custom models to export."),
+    importTitle: l10n.t("Import AI Configuration"),
+    importSummary: l10n.t("{0} of {1} models are valid."),
+    importKeysIncluded: l10n.t(
+      "The file includes API keys; they will be stored in your user settings."
+    ),
+    importKeysMissing: l10n.t(
+      "The file has no API keys. Saved keys are kept only for the same ID, protocol, host and port."
+    ),
+    exportReview: l10n.t(
+      "Check custom fields before sharing. Recognized credentials in URLs, headers and extra parameters are omitted."
+    ),
+    importBackup: l10n.t("Back up user models…"),
+    importBack: l10n.t("Back to preview"),
+    importFileDefault: l10n.t("Use the default model from this file ({0})"),
+    importGlobal: l10n.t("User default after import"),
+    importWorkspace: l10n.t("Workspace default after import"),
+    importScopeWarning: l10n.t(
+      "This workspace overrides the model list. Import changes user settings only. The workspace list and its selection will stay unchanged."
+    ),
+    importConfirmRemoval: l10n.t(
+      "I understand that {0} user model(s) and their saved keys will be removed."
+    ),
+    importColumnModel: l10n.t("Model and server"),
+    importColumnAction: l10n.t("Change"),
+    importColumnKey: l10n.t("API key"),
+    importNew: l10n.t("Add"),
+    importUpdate: l10n.t("Update"),
+    importRemove: l10n.t("Remove"),
+    importKeyProvided: l10n.t("From file"),
+    importKeyKept: l10n.t("Keep saved key"),
+    importKeyCleared: l10n.t("Clear old key"),
+    importKeyMissing: l10n.t("No key"),
+    importKeyRemoved: l10n.t("Remove with model"),
+    importChanged: l10n.t("Address changed"),
+    importMore: l10n.t("Show more models"),
+    importInvalidLimit: l10n.t("Showing the first {0} skipped items."),
+    importInvalidHeading: l10n.t("Skipped items ({0})"),
+    importInvalidItem: l10n.t("Item {0} ({1}): {2}"),
+    importInvalidItemNoLabel: l10n.t("Item {0}: {1}"),
+    importModeLabel: l10n.t("Import Mode"),
+    importModeMerge: l10n.t("Merge"),
+    importModeMergeHint: l10n.t(
+      "Update models with the same ID and add new ones. Other existing models stay."
+    ),
+    importModeReplace: l10n.t("Replace All"),
+    importModeReplaceHint: l10n.t(
+      "Keep only valid models from this file. All other user models will be removed."
+    ),
+    importOk: l10n.t("Import"),
+    importChooseFile: l10n.t("Choose File…"),
+    importNoFilePrompt: l10n.t(
+      "Choose a JSON file exported from this panel. Nothing is changed until you confirm."
+    ),
+    importedModels: l10n.t("Imported {0} model(s)."),
+    importAdded: l10n.t("{0} added"),
+    importUpdated: l10n.t("{0} updated"),
+    importRemoved: l10n.t("{0} removed"),
+    importSkipped: l10n.t("{0} skipped"),
+    importFailed: l10n.t("Could not import the AI configuration."),
     clearDefault: l10n.t("Use Auto Select"),
     clearDefaultHint: l10n.t(
       "Clear the custom model preference so VS Code picks a built-in language model."
@@ -372,6 +456,8 @@ export function renderAiSettingsHtml(options: {
         </div>
         <div class="header-actions">
           <button type="button" id="clearDefault" class="secondary small" hidden></button>
+          <button type="button" id="importModels" class="secondary small"></button>
+          <button type="button" id="exportModels" class="secondary small" disabled></button>
           <button type="button" id="addModel" class="primary"></button>
         </div>
       </header>
@@ -588,6 +674,24 @@ export function renderAiSettingsHtml(options: {
           <span class="footer-spacer"></span>
           <button type="button" id="confirmCancel" class="secondary"></button>
           <button type="button" id="confirmOk" class="primary"></button>
+        </footer>
+      </div>
+    </div>
+
+    <div id="transferOverlay" class="overlay" hidden>
+      <div id="transferDialog" class="dialog transfer-dialog" role="dialog" aria-modal="true" aria-labelledby="transferTitle" tabindex="-1">
+        <header class="dialog-header">
+          <div class="dialog-title-group">
+            <span id="transferIcon" class="dialog-icon"></span>
+            <h2 id="transferTitle"></h2>
+          </div>
+          <button type="button" id="transferClose" class="quiet icon-button"></button>
+        </header>
+        <div id="transferBody" class="dialog-body"></div>
+        <footer class="dialog-footer">
+          <span class="footer-spacer"></span>
+          <button type="button" id="transferCancel" class="secondary"></button>
+          <button type="button" id="transferOk" class="primary"></button>
         </footer>
       </div>
     </div>

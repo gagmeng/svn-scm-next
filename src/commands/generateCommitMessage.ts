@@ -1,40 +1,12 @@
 "use strict";
 
-import { window, l10n } from "vscode";
+import { window, l10n, Memento } from "vscode";
 import { Command } from "./command";
 import { Repository } from "../repository";
 import { AIProvider, NoStagedChangesError } from "../ai/aiProvider";
 import { collectDiff } from "../ai/diffCollector";
-import { configuration } from "../helpers/configuration";
 import { isCancellationError } from "../cancellation";
-
-/**
- * Recent commit messages for the prompt's style examples. Failures (a fresh
- * repository with no history, an unreachable server) must not block message
- * generation, so they degrade to an empty list.
- */
-async function collectHistory(repository: Repository): Promise<string[]> {
-  if (!configuration.get<boolean>("ai.useHistoryStyle", true)) {
-    return [];
-  }
-
-  const count = configuration.get<number>("ai.historyCount", 10);
-  if (count <= 0) {
-    return [];
-  }
-
-  try {
-    const logs = await repository.log("HEAD", "0", count);
-    return logs
-      .map(entry => (entry.msg ?? "").split(/\r?\n/)[0].trim())
-      .filter(message => message.length > 0)
-      .map(message =>
-        message.length > 120 ? `${message.slice(0, 120)}…` : message
-      );
-  } catch {
-    return [];
-  }
-}
+import { collectHistory } from "./commitMessageGeneration";
 
 /** Repositories with a generation in flight; one active request per repo. */
 const activeGenerations = new WeakSet<Repository>();
@@ -47,12 +19,17 @@ const DISCLOSURE_KEY = "svn.ai.disclosureShown";
  * provider. Sending nothing until the user agrees is the whole point — the
  * diff may carry unreleased code.
  *
+ * The memento is accepted directly as well as a repository: a remote log
+ * source (`RemoteRepository`) has no Repository object but the same AI
+ * features reach it, and storing the acknowledgement there keeps "the user
+ * agreed once per workspace" true everywhere.
+ *
  * Returns false when the user declines.
  */
-export async function ensureAiDisclosure(
-  repository: Repository
+export async function confirmAiDisclosure(
+  memento: Memento | undefined
 ): Promise<boolean> {
-  if (repository.memento.get<boolean>(DISCLOSURE_KEY)) {
+  if (memento?.get<boolean>(DISCLOSURE_KEY)) {
     return true;
   }
 
@@ -68,8 +45,18 @@ export async function ensureAiDisclosure(
     return false;
   }
 
-  await repository.memento.update(DISCLOSURE_KEY, true);
+  await memento?.update(DISCLOSURE_KEY, true);
   return true;
+}
+
+export async function ensureAiDisclosure(
+  target: Repository | Memento
+): Promise<boolean> {
+  const memento: Memento =
+    "memento" in target && typeof target.memento?.get === "function"
+      ? target.memento
+      : (target as Memento);
+  return confirmAiDisclosure(memento);
 }
 
 export class GenerateCommitMessage extends Command {

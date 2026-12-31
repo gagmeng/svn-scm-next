@@ -1,5 +1,6 @@
 "use strict";
 
+import { isDeepStrictEqual } from "util";
 import { ConfigurationTarget, Event, EventEmitter, l10n } from "vscode";
 import { configuration } from "../helpers/configuration";
 import {
@@ -163,6 +164,21 @@ export function duplicateCustomModel(
   return copy;
 }
 
+/** 保存原始值以支持精确回滚，不能把工作区生效值写回用户设置。 */
+export function importSettingsSnapshot() {
+  const models = configuration.inspect(CUSTOM_MODEL_CONFIG_SECTION);
+  const selection = configuration.inspect("ai.model");
+  return {
+    globalModels: models?.globalValue,
+    workspaceModels: models?.workspaceValue,
+    globalSelection: selection?.globalValue as string | null | undefined,
+    workspaceSelection: selection?.workspaceValue as string | null | undefined
+  };
+}
+export type ImportSettingsSnapshot = ReturnType<typeof importSettingsSnapshot>;
+
+export class ImportWriteError extends Error {}
+
 /**
  * 自定义模型的配置读写与事件封装。
  *
@@ -317,6 +333,74 @@ export class CustomModelStore {
 
   public async clearDefault(): Promise<void> {
     await this.updateSelection(null);
+  }
+
+  /** 不同作用域的写入独立执行，失败时按相反顺序撤销本次操作。 */
+  public async importModels(
+    models: CustomModel[],
+    selectionAction: "keep" | "set" | "clear",
+    nextSelectionId: string | null,
+    before = importSettingsSnapshot(),
+    workspaceSelection = before.workspaceSelection
+  ): Promise<void> {
+    if (!isDeepStrictEqual(before, importSettingsSnapshot())) {
+      throw new ImportWriteError(
+        l10n.t("AI settings changed after the preview. Choose the file again.")
+      );
+    }
+    const undo: Array<() => Thenable<void>> = [];
+    const update = async (
+      section: string,
+      target: ConfigurationTarget,
+      value: unknown,
+      original: unknown
+    ) => {
+      if (isDeepStrictEqual(value, original)) return;
+      await configuration.update(section, value, target);
+      undo.push(() => configuration.update(section, original, target));
+    };
+    try {
+      await update(
+        CUSTOM_MODEL_CONFIG_SECTION,
+        ConfigurationTarget.Global,
+        models.map(toStoredCustomModel),
+        before.globalModels
+      );
+      if (selectionAction !== "keep") {
+        await update(
+          "ai.model",
+          ConfigurationTarget.Global,
+          selectionAction === "set" && nextSelectionId
+            ? customModelSelectionId(nextSelectionId)
+            : null,
+          before.globalSelection
+        );
+      }
+      await update(
+        "ai.model",
+        ConfigurationTarget.Workspace,
+        workspaceSelection,
+        before.workspaceSelection
+      );
+    } catch {
+      let incomplete = false;
+      for (const restore of undo.reverse()) {
+        try {
+          await restore();
+        } catch {
+          incomplete = true;
+        }
+      }
+      throw new ImportWriteError(
+        incomplete
+          ? l10n.t(
+              "Some changes could not be rolled back. Check your AI settings before importing again."
+            )
+          : l10n.t(
+              "Could not save the import. Your original settings were preserved."
+            )
+      );
+    }
   }
 }
 

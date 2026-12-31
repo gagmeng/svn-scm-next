@@ -19,13 +19,29 @@ import {
   ModelConnectivityResult,
   testModelConnection
 } from "../ai/customModelClient";
-import { customModelStore } from "../ai/customModelStore";
+import {
+  customModelStore,
+  ImportSettingsSnapshot
+} from "../ai/customModelStore";
 import { renderAiSettingsHtml } from "../ai/customModelsHtml";
 import { stylesheet } from "../webview";
+import { ParsedAiConfig } from "../ai/customModelTransfer";
+import {
+  applyAiConfigurationImport,
+  exportAiConfiguration,
+  pickAiConfigurationImport
+} from "./aiConfigTransfer";
 
 interface ActiveTest {
   testId: string;
   controller: AbortController;
+}
+
+interface PendingImport {
+  requestId: string;
+  parsed: ParsedAiConfig;
+  snapshot: ImportSettingsSnapshot;
+  applying?: boolean;
 }
 
 /**
@@ -76,6 +92,8 @@ export class ConfigureAIModels extends Command {
   private storeSubscription: Disposable | undefined;
   private readonly tests = new Map<string, ActiveTest>();
   private readonly discoveries = new Map<string, AbortController>();
+  private pendingImport: PendingImport | undefined;
+  private importPickSeq = 0;
 
   constructor() {
     super("svn.configureAIModels");
@@ -146,6 +164,8 @@ export class ConfigureAIModels extends Command {
       controller.abort();
     }
     this.discoveries.clear();
+    this.pendingImport = undefined;
+    this.importPickSeq += 1;
   }
 
   private sendState(): void {
@@ -190,9 +210,97 @@ export class ConfigureAIModels extends Command {
       case "clearDefault":
         await this.handleClearDefault(panel);
         return;
+      case "exportModels":
+        await this.handleExport(panel, event);
+        return;
+      case "importPick":
+        await this.handleImportPick(panel, event);
+        return;
+      case "importApply":
+        await this.handleImportApply(panel, event);
+        return;
+      case "importCancel":
+        if (
+          !event.requestId ||
+          this.pendingImport?.requestId === event.requestId
+        ) {
+          this.importPickSeq++;
+          this.pendingImport = undefined;
+        }
+        return;
       default:
         return;
     }
+  }
+
+  private async handleExport(
+    panel: WebviewPanel,
+    event: Record<string, unknown>
+  ): Promise<void> {
+    const requestId =
+      typeof event.requestId === "string" ? event.requestId : "";
+    const includeApiKeys = event.includeApiKeys === true;
+    const result = await exportAiConfiguration(
+      includeApiKeys,
+      event.backup === true
+    );
+    if (panel === this.panel) postToPanel(panel, { ...result, requestId });
+  }
+
+  private async handleImportPick(
+    panel: WebviewPanel,
+    event: Record<string, unknown>
+  ): Promise<void> {
+    const requestId =
+      typeof event.requestId === "string" ? event.requestId : "";
+    const seq = ++this.importPickSeq;
+    this.pendingImport = undefined;
+    const { reply, parsed, snapshot } = await pickAiConfigurationImport();
+    // 原生对话框打开期间面板可能已关闭或发起了新的选择：此时放弃旧结果。
+    if (this.panel !== panel || this.importPickSeq !== seq) {
+      return;
+    }
+    if (parsed && snapshot)
+      this.pendingImport = { requestId, parsed, snapshot };
+    postToPanel(panel, { ...reply, requestId });
+  }
+
+  private async handleImportApply(
+    panel: WebviewPanel,
+    event: Record<string, unknown>
+  ): Promise<void> {
+    const requestId =
+      typeof event.requestId === "string" ? event.requestId : "";
+    const replace = event.replace === true;
+    const pending =
+      this.pendingImport?.requestId === requestId
+        ? this.pendingImport
+        : undefined;
+    if (pending?.applying) return;
+    if (pending) pending.applying = true;
+    const { reply, applied } = await applyAiConfigurationImport(
+      pending?.parsed,
+      replace,
+      pending?.snapshot,
+      event.useFileSelection === true
+    );
+    if (this.panel !== panel) return;
+    if (pending) pending.applying = false;
+    if (applied && pending) {
+      if (this.pendingImport === pending) this.pendingImport = undefined;
+      if (pending.snapshot.workspaceModels === undefined) {
+        // 同 ID 的新地址或密钥不能沿用旧连接的测试结果。
+        const changed = new Set(pending.parsed.models.map(entry => entry.id));
+        for (const [id, test] of this.tests) {
+          if (replace || changed.has(id)) {
+            this.tests.delete(id);
+            test.controller.abort();
+          }
+        }
+      }
+      this.sendState();
+    }
+    postToPanel(panel, { ...reply, requestId });
   }
 
   private async handleSave(

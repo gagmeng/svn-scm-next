@@ -421,6 +421,72 @@ button.icon-button {
   overflow: hidden;
 }
 .confirm-dialog { width: min(440px, 100%); }
+.transfer-dialog { width: min(480px, 100%); }
+.transfer-summary { margin: 0 0 10px; line-height: 1.55; }
+.transfer-note { margin: 8px 0 0; font-size: var(--small); color: var(--quiet); line-height: 1.5; &.warn { color: var(--warn-ink); } }
+.transfer-toggle { margin-top: 4px; padding-top: 0; }
+.transfer-invalid-heading { margin: 12px 0 4px; font-size: 12px; font-weight: 620; color: var(--warn-ink); }
+.transfer-invalid-list { margin: 0 0 4px; padding-inline-start: 18px; font-size: var(--small); color: var(--quiet); max-height: 120px; overflow-y: auto; li { margin: 2px 0; overflow-wrap: anywhere; } }
+.transfer-mode-label { display: block; margin: 12px 0 6px; }
+.transfer-mode { margin-bottom: 2px; }
+.transfer-error { margin: 10px 0 0; padding: 7px 9px; border-radius: 7px; background: var(--soft-err); color: var(--err-ink); font-size: var(--small); line-height: 1.45; overflow-wrap: anywhere; }
+.transfer-dialog .dialog-body { padding-bottom: 14px; overflow-wrap: anywhere; }
+.transfer-dialog.preview { width: min(680px, 100%); }
+.transfer-file, .transfer-removal { display: flex; gap: 12px; align-items: center; justify-content: space-between; button { flex: none; } }
+.transfer-file { margin-bottom: 12px; strong, span { display: block; } .transfer-summary { margin: 2px 0 0; font-size: var(--small); color: var(--quiet); } }
+.transfer-mode { margin-top: 12px; }
+.transfer-mode + .warn, .transfer-removal { padding: 9px 12px; border-radius: 7px; border: 1px solid color-mix(in srgb, var(--warn) 46%, var(--rule)); background: var(--soft-warn); color: var(--warn-ink); }
+.transfer-counts { margin: 14px 0 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.transfer-table-wrap { border: 1px solid var(--rule); border-radius: 8px; max-height: clamp(165px, 30vh, 300px); overflow-y: auto; }
+.transfer-table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; font-size: var(--small); text-align: left;
+  th, td { padding: 9px 10px; vertical-align: middle; }
+  th { position: sticky; top: 0; z-index: 1; background: var(--vscode-sideBar-background, var(--surface)); font-weight: 600; text-align: left; }
+  th:first-child { width: 56%; }
+  th:nth-child(2) { width: 18%; }
+  td { border-top: 1px solid var(--hairline); }
+  strong { font-size: 13px; font-weight: 600; }
+  strong + .transfer-changed { display: inline-block; margin-inline-start: 7px; }
+  tr[data-action=remove] { background: var(--soft-err); }
+  tr[data-action=remove] .transfer-action { color: var(--err-ink); }
+  tr[data-action=add] .transfer-action { color: var(--ok-ink); }
+}
+.transfer-address { display: block; color: var(--quiet); font-family: var(--mono); margin-top: 3px; font-size: 11.5px; }
+.transfer-action { font-weight: 600; color: var(--accent-ink); }
+.transfer-changed { color: var(--warn-ink); }
+.transfer-check { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; cursor: pointer; user-select: none;
+  input { position: absolute; opacity: 0; width: 0; height: 0; min-height: 0; }
+  .checkbox-box {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    margin-top: 1px;
+    border-radius: 4px;
+    border: 1px solid var(--vscode-checkbox-border, var(--rule));
+    background: var(--vscode-checkbox-background, var(--field-surface));
+    color: transparent;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    svg { width: 12px; height: 12px; }
+  }
+  input:checked + .checkbox-box {
+    background: var(--vscode-checkbox-selectBackground, var(--vscode-button-background, var(--accent)));
+    border-color: var(--vscode-checkbox-selectBorder, var(--accent));
+    color: var(--vscode-checkbox-foreground, var(--vscode-button-foreground, #fff));
+  }
+  input:focus-visible + .checkbox-box { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .transfer-check-text { min-width: 0; }
+}
+.transfer-removal { margin-top: 10px; font-size: var(--small); flex-wrap: wrap; .transfer-check { margin: 0; flex: 1 1 280px; } }
+.transfer-selection { display: grid; grid-template-columns: minmax(0, auto) 1fr; align-items: baseline; gap: 6px 12px; margin-top: 10px; font-size: var(--small); span { color: var(--quiet); } strong { font-weight: 550; } }
+.transfer-invalid-heading { cursor: pointer; }
+#transferMore { display: block; margin: 8px auto; }
+@media (max-width: 480px) {
+  .transfer-table { th, td { padding: 7px 5px; } th:first-child { width: 47%; } th:nth-child(2) { width: 22%; } }
+  .transfer-selection { grid-template-columns: 1fr; gap: 3px; }
+  .transfer-file { flex-wrap: wrap; gap: 4px; }
+  .transfer-dialog .dialog-footer { flex-wrap: wrap; button { padding-inline: 9px; } }
+}
 @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(0.985); } to { opacity: 1; transform: none; } }
 .dialog-header {
   display: flex;
@@ -941,7 +1007,7 @@ button.icon-button {
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .url-row { flex-wrap: wrap; }
   .checkbox-inline { height: 28px; }
-  .header-actions { margin-inline-start: 0; width: 100%; }
+  .header-actions { margin-inline-start: 0; width: 100%; flex-wrap: wrap; }
   .header-actions button.primary { flex: 1; }
   .page { padding-bottom: 36px; }
 }
@@ -959,6 +1025,8 @@ button.icon-button {
   .segment.active, .preset-chip.active, .icon-option.selected { border-color: Highlight; outline: 1px solid Highlight; }
   .switch { border: 1px solid CanvasText; background: ButtonFace; &::after { background: CanvasText; } }
   .checkbox-box, .option-check { border-color: CanvasText; background: Canvas; }
+  input:not(:checked) + .checkbox-box { border-color: CanvasText; background: Canvas; color: Canvas; }
+  input:checked + .checkbox-box { border-color: Highlight; background: Highlight; color: HighlightText; }
   .option-toggle[aria-checked="true"] .option-check,
   .discovered-option.selected .option-toggle[aria-checked="true"] .option-check { border-color: Highlight; background: Highlight; color: HighlightText; }
   .chip, .tag { border: 1px solid CanvasText; }

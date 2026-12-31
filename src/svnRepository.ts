@@ -250,6 +250,10 @@ export class Repository {
   }
 
   public removeAbsolutePath(file: string) {
+    return fixPegRevision(this.relativeTarget(file));
+  }
+
+  private relativeTarget(file: string) {
     file = fixPathSeparator(file);
 
     file = path.relative(this.workspaceRoot, file);
@@ -260,7 +264,7 @@ export class Repository {
     if (file.startsWith("-") || file.startsWith(`^${path.sep}`)) {
       file = `.${path.sep}${file}`;
     }
-    return fixPegRevision(file);
+    return file;
   }
 
   public async getStatus(params: {
@@ -1533,9 +1537,42 @@ export class Repository {
     return message;
   }
 
-  public async patchBuffer(files: string[]) {
-    files = files.map(file => this.removeAbsolutePath(file));
-    const result = await this.execBuffer(["diff", "--internal-diff", ...files]);
+  public async patchBuffer(files: string[], depth?: "empty") {
+    if (depth === "empty") {
+      if (!files.length) return Buffer.alloc(0);
+      // 显式给出比较两端时路径按字面传递，SVN 1.9 也不会把文件名里的 @ 当成 peg。
+      // 每次只传一个目标：多个目标混在一起时，含 @ 的本地路径仍会被 1.9 误解析。
+      // 新增或删除目录仍可能递归，调用方还需逐段核对目标。
+      const chunks: Buffer[] = [];
+      for (const file of files) {
+        const target = this.relativeTarget(file);
+        const result = await this.execBuffer([
+          "diff",
+          "--internal-diff",
+          "--depth",
+          "empty",
+          `--old=${target}@BASE`,
+          `--new=${target}@`
+        ]);
+        if (result.exitCode !== 0) {
+          throw new SvnError({
+            message: "Failed to execute svn diff",
+            stderr: result.stderr,
+            stderrFormated: result.stderr.replace(/^svn: E\d+: +/gm, ""),
+            exitCode: result.exitCode,
+            svnCommand: "diff"
+          });
+        }
+        chunks.push(result.stdout);
+      }
+      return Buffer.concat(chunks);
+    }
+    const args = [
+      "diff",
+      "--internal-diff",
+      ...files.map(file => this.removeAbsolutePath(file))
+    ];
+    const result = await this.execBuffer(args);
     // `execBuffer` does not reject on a non-zero exit, so a failed `svn diff`
     // would otherwise look exactly like "no differences" (empty stdout).
     if (result.exitCode !== 0) {
@@ -1954,6 +1991,43 @@ export class Repository {
 
     // `svn diff` exits 0 with no output when the range changed nothing; an
     // empty result is an answer, not a failure, and the caller says so.
+    return result.stdout;
+  }
+
+  /**
+   * The patch between two revisions as raw bytes, for callers that decode
+   * per-file segments themselves (the AI analysis).
+   *
+   * `exec` decodes the whole stdout with one detected encoding, which
+   * mojibakes a diff mixing GBK and UTF-8 files. Keeping the bytes intact
+   * lets each `Index:` segment be decoded on its own. `signal` cancels the
+   * spawned `svn` process; `execBuffer` reports a killed process as a non-zero
+   * exit code, which becomes an `SvnError` like any other failure.
+   */
+  public async diffRangeBuffer(
+    from: string,
+    to: string,
+    target?: string | Uri,
+    signal?: AbortSignal
+  ): Promise<Buffer> {
+    const args = ["diff", "-r", `${from}:${to}`, "--internal-diff"];
+
+    if (target !== undefined) {
+      args.push(
+        fixPegRevision(target instanceof Uri ? encodeUriAsUrl(target) : target)
+      );
+    }
+
+    const result = await this.execBuffer(args, signal ? { signal } : {});
+    if (result.exitCode !== 0) {
+      throw new SvnError({
+        message: "Failed to execute svn diff",
+        stderr: result.stderr,
+        stderrFormated: result.stderr.replace(/^svn: E\d+: +/gm, ""),
+        exitCode: result.exitCode,
+        svnCommand: "diff"
+      });
+    }
     return result.stdout;
   }
 

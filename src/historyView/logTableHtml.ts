@@ -88,6 +88,25 @@ export interface ILogTableStrings {
   readonly pathMatches: string;
   readonly jumpMatch: string;
   readonly pathMatch: string;
+  /** Row context menu: heading of the AI group. */
+  readonly aiGroup: string;
+  readonly analyzeRevision: string;
+  readonly reviewRevision: string;
+  readonly purposeRevision: string;
+  readonly testsRevision: string;
+  readonly analyzeRange: string;
+  readonly analyzeFile: string;
+  readonly askAi: string;
+  /** Lightweight ask popover shown next to the row before sending. */
+  readonly askTitle: string;
+  readonly askPlaceholder: string;
+  readonly askSend: string;
+  readonly askCancel: string;
+  /** Suggestion chips under the question field. */
+  readonly askSuggestReview: string;
+  readonly askSuggestRisks: string;
+  readonly askSuggestTests: string;
+  readonly askSuggestSimplify: string;
 }
 
 export function getLogTableStrings(): ILogTableStrings {
@@ -179,7 +198,23 @@ export function getLogTableStrings(): ILogTableStrings {
     statsScope: l10n.t("Totals include only {0} of {1} paths."),
     pathMatches: l10n.t("Matching paths: {0}"),
     jumpMatch: l10n.t("Jump to the next matching path"),
-    pathMatch: l10n.t("Matches path filter")
+    pathMatch: l10n.t("Matches path filter"),
+    aiGroup: l10n.t("AI"),
+    analyzeRevision: l10n.t("Analyze this revision"),
+    reviewRevision: l10n.t("Review this change"),
+    purposeRevision: l10n.t("Explain the change's purpose"),
+    testsRevision: l10n.t("Suggest tests for this change"),
+    analyzeRange: l10n.t("Analyze r{0}..r{1}"),
+    analyzeFile: l10n.t("Analyze this file change"),
+    askAi: l10n.t("Ask AI…"),
+    askTitle: l10n.t("Ask AI about this change"),
+    askPlaceholder: l10n.t("Ask a question about this change…"),
+    askSend: l10n.t("Send"),
+    askCancel: l10n.t("Cancel"),
+    askSuggestReview: l10n.t("What should I check in this change?"),
+    askSuggestRisks: l10n.t("What risks does this change introduce?"),
+    askSuggestTests: l10n.t("Which tests should cover this change?"),
+    askSuggestSimplify: l10n.t("Can this change be simplified?")
   };
 }
 
@@ -278,6 +313,22 @@ export function renderLogTableHtml(options: {
   </div>
 
   <div class="menu" id="menu" role="menu"></div>
+  <div class="ask-popover" id="askPopover" role="dialog" aria-modal="false" hidden>
+    <div class="ask-head">
+      <span class="ask-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11v7.5h-5.2L5 13.5V11H2.5z"/><path d="M5 6.5h6M5 8.5h4"/></svg></span>
+      <span id="askTitle" class="ask-title"></span>
+      <span class="spacer"></span>
+      <button type="button" id="askClose" class="quiet icon-button" aria-label="${escapeHtml(strings.askCancel)}" title="${escapeHtml(strings.askCancel)}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div id="askContext" class="ask-context" role="list"></div>
+    <div id="askSuggest" class="ask-suggest" role="group"></div>
+    <textarea id="askInput" rows="3" aria-labelledby="askTitle"></textarea>
+    <div class="ask-actions">
+      <span id="askHint" class="status"></span>
+      <button type="button" id="askCancel" class="quiet small">${escapeHtml(strings.askCancel)}</button>
+      <button type="button" id="askSend" class="primary small">${escapeHtml(strings.askSend)}</button>
+    </div>
+  </div>
 
   <script nonce="${nonce}">${webviewScript("path-highlight")}
 ${logTableScript(toScriptJson(strings))}</script>

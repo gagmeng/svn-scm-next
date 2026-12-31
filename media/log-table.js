@@ -42,8 +42,37 @@
       menu: document.getElementById("menu"),
       compareBar: document.getElementById("compareBar"),
       compareBarLabel: document.getElementById("compareBarLabel"),
-      compareBarClear: document.getElementById("compareBarClear")
+      compareBarClear: document.getElementById("compareBarClear"),
+      askPopover: document.getElementById("askPopover"),
+      askTitle: document.getElementById("askTitle"),
+      askClose: document.getElementById("askClose"),
+      askContext: document.getElementById("askContext"),
+      askSuggest: document.getElementById("askSuggest"),
+      askInput: document.getElementById("askInput"),
+      askHint: document.getElementById("askHint"),
+      askCancel: document.getElementById("askCancel"),
+      askSend: document.getElementById("askSend")
     };
+
+    // Inline 16px stroked icons for the row context menu (no emoji, no
+    // external assets: the webview CSP allows only the nonce'd script).
+    const AI_ICONS = {
+      sparkle: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4z"/><path d="M12.5 10.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>',
+      chat: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11v7.5h-5.2L5 13.5V11H2.5z"/><path d="M5 6.5h6M5 8.5h4"/></svg>',
+      review: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8.3h5M5.5 10.6h3"/></svg>',
+      purpose: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5.2a1.9 1.9 0 1 1 .1 3.4c-.1.5-.1.8-.1 1.4M8 11.6v.1"/></svg>',
+      tests: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 2.5h3.6M7.2 2.5v4L3.8 12.6a.9.9 0 0 0 .8 1.3h6.8a.9.9 0 0 0 .8-1.3L8.8 6.5v-4"/><path d="M5.5 9.5h5"/></svg>',
+      range: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5h11l-3-3M13.5 11h-11l3 3"/></svg>',
+      file: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9z"/><path d="M9.5 2v3h3M5.7 8.5h4.6M5.7 10.8h3"/></svg>'
+    };
+
+    function menuIcon(name) {
+      const span = document.createElement("span");
+      span.className = "item-icon";
+      span.setAttribute("aria-hidden", "true");
+      span.innerHTML = AI_ICONS[name] || "";
+      return span;
+    }
 
     // Mirrors the extension-side state message; kept whole so a redraw never
     // has to ask the extension for something it already sent.
@@ -57,7 +86,9 @@
       isComplete: true,
       loading: false,
       loadingAll: false,
-      error: undefined
+      error: undefined,
+      aiEnabled: true,
+      aiModelName: undefined
     };
 
     let sort = { column: "revision", ascending: false };
@@ -1323,22 +1354,226 @@
     }
 
     let menuAnchor;
-    function closeMenu() {
-      if (el.menu.contains(document.activeElement) && menuAnchor) menuAnchor.focus({preventScroll:true});
+    let submenuAnchor;
+    // `dismissed` 仅在 webview 整体失焦时使用：此时焦点已经离开本页，
+    // 收起菜单/浮层后不应把焦点抢回 webview，内部隐藏项（更多菜单、排序按钮）
+    // 也不必归还焦点。
+    function closeMenu(restoreFocus, dismissed) {
+      const focusedInside = el.menu.contains(document.activeElement);
+      if (restoreFocus !== false && focusedInside && menuAnchor) menuAnchor.focus({preventScroll:true});
       menuAnchor = undefined;
+      submenuAnchor = undefined;
       el.more.setAttribute("aria-expanded", "false");
       el.menu.className = "menu";
       el.menu.removeAttribute("aria-label");
       el.menu.textContent = "";
+      if (dismissed && focusedInside && document.activeElement && document.activeElement.blur) document.activeElement.blur();
     }
 
     window.addEventListener("resize", () => {
       if (el.menu.classList.contains("open")) closeMenu();
+      closeAsk(false);
       revealPathMatch();
     });
 
+    // 焦点丢给编辑器、其他视图或别的窗口时，webview 收不到 document click；
+    // 菜单与提问浮层必须自己收起，并且不能把焦点抢回 webview。
+    window.addEventListener("blur", () => {
+      closeMenu(false, true);
+      closeAsk(false, true);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) return;
+      closeMenu(false, true);
+      closeAsk(false, true);
+    });
+
+    /**
+     * Place a submenu fly-out next to its trigger.
+     *
+     * The menu itself scrolls (`overflow: hidden auto`), which clips any
+     * absolutely positioned descendant to the menu's box — a fly-out with
+     * `left: 100%` is simply cut off and clicking the chevron looks like it
+     * does nothing. The fly-out is therefore `position: fixed` and anchored
+     * from the trigger's viewport rectangle: on the right when it fits, on
+     * the left when only that side has room, and shifted up or clamped to the
+     * viewport edge when it would otherwise run off-screen.
+     */
+    function placeSubmenu(trigger, sub) {
+      if (!trigger || !sub || sub.hidden) return;
+      const gap = 2;
+      const edge = 4;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const tr = trigger.getBoundingClientRect
+        ? trigger.getBoundingClientRect()
+        : { left: 0, right: 0, top: 0, width: 0, height: 0 };
+      // Measure at the origin so a previous placement never squeezes the
+      // width through the viewport clamp.
+      sub.style.left = "0px";
+      sub.style.top = "0px";
+      const sr = sub.getBoundingClientRect ? sub.getBoundingClientRect() : { width: 0, height: 0 };
+      const width = sr.width || 0;
+      const height = sr.height || 0;
+      const spaceRight = vw - tr.right - gap - edge;
+      const spaceLeft = tr.left - gap - edge;
+      const flip = width > 0
+        ? width > spaceRight && (width <= spaceLeft || spaceLeft > spaceRight)
+        : false;
+      let left = flip ? tr.left - gap - width : tr.right + gap;
+      if (width > 0) left = Math.max(edge, Math.min(left, vw - width - edge));
+      let top = tr.top - edge;
+      if (height > 0 && top + height > vh - edge) top = vh - edge - height;
+      top = Math.max(edge, top);
+      sub.style.left = Math.round(left) + "px";
+      sub.style.top = Math.round(top) + "px";
+      sub.classList.toggle("flip", flip);
+    }
+
+    function positionOpenSubmenu() {
+      const open = el.menu.querySelector('.menu-sub[data-open="true"]');
+      if (!open) return;
+      placeSubmenu(open.querySelector(".sub-trigger"), open.querySelector(".menu-submenu"));
+    }
+
+    el.menu.addEventListener("scroll", positionOpenSubmenu, { passive: true });
+
+    function appendMenuItems(container, items) {
+      items.forEach(function (spec) {
+        if (spec === "-") {
+          const sep = document.createElement("div");
+          sep.className = "separator";
+          sep.setAttribute("role", "separator");
+          container.appendChild(sep);
+          return;
+        }
+        if (spec.heading !== undefined) {
+          const heading = document.createElement("div");
+          heading.className = "menu-group";
+          heading.setAttribute("role", "presentation");
+          if (spec.icon) heading.appendChild(menuIcon(spec.icon));
+          const text = document.createElement("span");
+          text.textContent = spec.heading;
+          heading.appendChild(text);
+          container.appendChild(heading);
+          return;
+        }
+        if (spec.items) {
+          // Submenu: a menuitem that opens a fly-out on hover, focus or click.
+          const wrap = document.createElement("div");
+          wrap.className = "menu-sub";
+          const trigger = document.createElement("button");
+          trigger.type = "button";
+          trigger.setAttribute("role", "menuitem");
+          trigger.setAttribute("aria-haspopup", "menu");
+          trigger.setAttribute("aria-expanded", "false");
+          trigger.className = "item sub-trigger";
+          if (spec.icon) trigger.appendChild(menuIcon(spec.icon));
+          const text = document.createElement("span");
+          text.textContent = spec.label;
+          trigger.appendChild(text);
+          const chevron = document.createElement("span");
+          chevron.className = "sub-chevron";
+          chevron.setAttribute("aria-hidden", "true");
+          chevron.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>';
+          trigger.appendChild(chevron);
+          const sub = document.createElement("div");
+          sub.className = "menu-submenu";
+          sub.setAttribute("role", "menu");
+          sub.hidden = true;
+          wrap.dataset.open = "false";
+          // The fly-out's items are only materialised when it opens: hidden
+          // buttons would otherwise join the menu's keyboard/pointer queries
+          // and the tab order before the group is ever expanded.
+          let populated = false;
+          const close = function () {
+            sub.hidden = true;
+            wrap.dataset.open = "false";
+            trigger.setAttribute("aria-expanded", "false");
+            if (submenuAnchor === trigger) submenuAnchor = undefined;
+          };
+          const open = function () {
+            // Only one fly-out at a time: hover moving to another group
+            // closes the previous one.
+            for (const other of Array.from(el.menu.querySelectorAll('.menu-sub[data-open="true"]'))) {
+              if (other !== wrap) other.dataset.open = "auto-close";
+            }
+            for (const other of Array.from(el.menu.querySelectorAll('.menu-sub[data-open="auto-close"]'))) {
+              other.dataset.open = "false";
+              const otherSub = other.querySelector(".menu-submenu");
+              const otherTrigger = other.querySelector(".sub-trigger");
+              if (otherSub) otherSub.hidden = true;
+              if (otherTrigger) otherTrigger.setAttribute("aria-expanded", "false");
+            }
+            if (!populated) {
+              populated = true;
+              appendMenuItems(sub, spec.items);
+            }
+            sub.hidden = false;
+            placeSubmenu(trigger, sub);
+            wrap.dataset.open = "true";
+            trigger.setAttribute("aria-expanded", "true");
+            submenuAnchor = trigger;
+          };
+          trigger.addEventListener("click", function (event) {
+            event.stopPropagation();
+            open();
+          });
+          const hoverOpen = function () {
+            open();
+          };
+          const hoverLeave = function (event) {
+            if (event && event.pointerType === "touch") return;
+            const active = document.activeElement;
+            if (active && (wrap.contains(active) || sub.contains(active))) return;
+            close();
+          };
+          wrap.addEventListener("pointerenter", hoverOpen);
+          sub.addEventListener("pointerenter", hoverOpen);
+          wrap.addEventListener("pointerleave", hoverLeave);
+          sub.addEventListener("pointerleave", hoverLeave);
+          trigger.addEventListener("keydown", function (event) {
+            if (event.key === "ArrowRight" || event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              open();
+              const first = sub.querySelector("button");
+              if (first) first.focus({ preventScroll: true });
+            }
+          });
+          sub.addEventListener("keydown", function (event) {
+            if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              event.stopPropagation();
+              close();
+              trigger.focus({ preventScroll: true });
+            }
+          });
+          // The fly-out comes first in DOM order so the trigger stays the
+          // group's last child (`button:last-child` is the last menu item).
+          wrap.appendChild(sub);
+          wrap.appendChild(trigger);
+          container.appendChild(wrap);
+          return;
+        }
+        const item = document.createElement("button");
+        item.type = "button";
+        item.setAttribute("role","menuitem");
+        item.className = "item";
+        if (spec.icon) item.appendChild(menuIcon(spec.icon));
+        const text = document.createElement("span");
+        text.textContent = spec.label;
+        item.appendChild(text);
+        item.addEventListener("click", function () {
+          closeMenu();
+          spec.run();
+        });
+        container.appendChild(item);
+      });
+    }
+
     function openMenu(x, y, items, target) {
       menuAnchor = document.activeElement;
+      submenuAnchor = undefined;
       el.menu.textContent = "";
       let label = S.more;
       if (target) {
@@ -1359,24 +1594,7 @@
         el.menu.appendChild(heading);
       }
       el.menu.setAttribute("aria-label", label);
-      items.forEach(function (spec) {
-        if (spec === "-") {
-          const sep = document.createElement("div");
-          sep.className = "separator";
-          sep.setAttribute("role", "separator");
-          el.menu.appendChild(sep);
-          return;
-        }
-        const item = document.createElement("button");
-        item.setAttribute("role","menuitem");
-        item.className = "item";
-        item.textContent = spec.label;
-        item.addEventListener("click", function () {
-          closeMenu();
-          spec.run();
-        });
-        el.menu.appendChild(item);
-      });
+      appendMenuItems(el.menu, items);
 
       el.menu.classList.add("open");
       el.menu.scrollTop = 0;
@@ -1389,7 +1607,8 @@
       const rect = el.menu.getBoundingClientRect();
       el.menu.style.left = position(x, rect.width, window.innerWidth);
       el.menu.style.top = position(y, rect.height, window.innerHeight);
-      el.menu.querySelector("button").focus({ preventScroll: true });
+      const first = el.menu.querySelector("button");
+      if (first) first.focus({ preventScroll: true });
     }
 
     el.more.addEventListener("click", () => {
@@ -1420,11 +1639,41 @@
         item.focus({ preventScroll: true });
       }
     });
+    // Never let a press on a non-item (separator, group heading, blank menu
+    // padding) blur the focused item to the body: the menu's key handler
+    // would stop answering.
+    el.menu.addEventListener("mousedown", function (event) {
+      if (!event.target.closest("button")) event.preventDefault();
+    });
+    function closeSubmenu(wrap, returnFocus) {
+      if (!wrap) return;
+      const sub = wrap.querySelector(".menu-submenu");
+      const trigger = wrap.querySelector(".sub-trigger");
+      wrap.dataset.open = "false";
+      if (sub) sub.hidden = true;
+      if (trigger) trigger.setAttribute("aria-expanded", "false");
+      if (returnFocus && trigger) trigger.focus({ preventScroll: true });
+      if (submenuAnchor === trigger) submenuAnchor = undefined;
+    }
+    function openSubmenuInMenu() {
+      return el.menu.querySelector('.menu-sub[data-open="true"]');
+    }
+    /** Buttons reachable by keyboard inside the currently active menu level. */
+    function focusableItems() {
+      const current = document.activeElement;
+      const sub = current && current.closest ? current.closest(".menu-submenu:not([hidden])") : null;
+      const scope = sub || el.menu;
+      return Array.from(scope.querySelectorAll("button")).filter(function (button) {
+        const owner = button.closest(".menu-submenu");
+        return !owner || !owner.hidden;
+      });
+    }
     el.menu.addEventListener("keydown", function(event) {
       if (event.key === "Tab") {closeMenu(); return;}
       if (!["ArrowUp","ArrowDown","Home","End"].includes(event.key)) return;
       event.preventDefault();
-      const items = Array.from(el.menu.querySelectorAll("button"));
+      const items = focusableItems();
+      if (!items.length) return;
       const index = items.indexOf(document.activeElement);
       const step = event.key === "ArrowDown" ? 1 : -1;
       items[event.key === "Home" ? 0 : event.key === "End" ? items.length-1 : (index + step + items.length) % items.length].focus();
@@ -1633,12 +1882,14 @@
     el.source.addEventListener("change", function () {
       pendingSource = el.source.value;
       closeMenu();
+      closeAsk(false);
       selectedRevision = selectedPath = compareFrom = requestedSelection = undefined;
       loadingAll = false;
       // 保留筛选条件和来源列表，不让输入、排序或虚拟滚动重新挂载旧数据。
       state = {
         sources: state.sources, activeKey: pendingSource, entries: [], paths: {}, stats: {},
-        loading: true, isComplete: true
+        loading: true, isComplete: true,
+        aiEnabled: state.aiEnabled, aiModelName: state.aiModelName
       };
       render();
       post("selectSource", { key: pendingSource });
@@ -1837,6 +2088,7 @@
       ];
 
       // A pinned row turns the menu into the comparison: "compare with rN".
+      const clickPoint = { x: event.clientX, y: event.clientY };
       if (compareFrom !== undefined && compareFrom !== entry.revision) {
         menu.push("-", {
           label: S.compareRevisionWith.replace("{0}", compareFrom),
@@ -1865,6 +2117,66 @@
             run: function () {
               runAction("undoRevision", commandFor(entry));
             }
+          }
+        );
+      }
+
+      if (aiEnabled()) {
+        const rangeItem =
+          compareFrom !== undefined && compareFrom !== entry.revision
+            ? {
+                label: S.analyzeRange.replace("{0}", compareFrom).replace("{1}", entry.revision),
+                icon: "range",
+                run: function () {
+                  runAction("analyzeRange", Object.assign(commandFor(entry), { from: compareFrom }));
+                }
+              }
+            : null;
+        const fixedItems = [
+          {
+            label: S.analyzeRevision,
+            icon: "sparkle",
+            run: function () {
+              runAction("analyzeRevision", commandFor(entry));
+            }
+          },
+          {
+            label: S.reviewRevision,
+            icon: "review",
+            run: function () {
+              runAction("reviewRevision", commandFor(entry));
+            }
+          },
+          {
+            label: S.purposeRevision,
+            icon: "purpose",
+            run: function () {
+              runAction("purposeRevision", commandFor(entry));
+            }
+          },
+          {
+            label: S.testsRevision,
+            icon: "tests",
+            run: function () {
+              runAction("testsRevision", commandFor(entry));
+            }
+          }
+        ];
+        if (rangeItem) fixedItems.unshift(rangeItem);
+        menu.push(
+          "-",
+          { heading: S.aiGroup, icon: "sparkle" },
+          {
+            label: S.askAi,
+            icon: "chat",
+            run: function () {
+              openAsk("askRevision", entry.revision, undefined, commandFor(entry), clickPoint.x, clickPoint.y);
+            }
+          },
+          {
+            label: S.aiGroup,
+            icon: "sparkle",
+            items: fixedItems
           }
         );
       }
@@ -1910,8 +2222,9 @@
       el.filesBody.focus({preventScroll:true});
       selectPath(row.dataset.path);
       const pathEntry = { path: row.dataset.path, action: row.dataset.action };
+      const clickPoint = { x: event.clientX, y: event.clientY };
 
-      openMenu(event.clientX, event.clientY, [
+      openMenu(clickPoint.x, clickPoint.y, [
         {
           label: S.showChanges,
           run: function () {
@@ -1949,14 +2262,165 @@
           run: function () {
             runAction("revertPathTo", commandFor(entry, pathEntry));
           }
-        }
+        },
+        ...(aiEnabled() ? [
+          "-",
+          { heading: S.aiGroup, icon: "sparkle" },
+          {
+            label: S.analyzeFile,
+            icon: "file",
+            run: function () {
+              runAction("analyzeFile", commandFor(entry, pathEntry));
+            }
+          },
+          {
+            label: S.askAi,
+            icon: "chat",
+            run: function () {
+              openAsk("askFile", entry.revision, pathEntry, commandFor(entry, pathEntry), clickPoint.x, clickPoint.y);
+            }
+          }
+        ] : [])
       ], commandFor(entry, pathEntry));
     });
 
+    // ---------------------------------------------------------------------
+    // Lightweight "Ask AI" popover: context chips, suggestion chips and the
+    // question field. Enter sends, Shift+Enter inserts a newline, Esc cancels.
+    // ---------------------------------------------------------------------
+    let askAnchor;
+    let askTarget = null;
+
+    function aiEnabled() {
+      // Tolerate states from older hosts (and the initial default) where the
+      // flag was not posted yet.
+      return state.aiEnabled !== false;
+    }
+
+    function closeAsk(restoreFocus, dismissed) {
+      if (el.askPopover.hidden) return;
+      const focusedInside = el.askPopover.contains(document.activeElement);
+      el.askPopover.hidden = true;
+      el.askPopover.classList.remove("open");
+      el.askInput.value = "";
+      el.askSend.disabled = true;
+      askTarget = null;
+      if (restoreFocus && askAnchor && askAnchor.focus) {
+        askAnchor.focus({ preventScroll: true });
+      } else if (dismissed && focusedInside && document.activeElement && document.activeElement.blur) {
+        document.activeElement.blur();
+      }
+      askAnchor = undefined;
+    }
+
+    function positionAsk(x, y) {
+      const rect = el.askPopover.getBoundingClientRect();
+      const width = rect.width || 340;
+      const height = rect.height || 260;
+      const left = Math.max(6, Math.min(x, window.innerWidth - width - 6));
+      const top = y + height + 8 > window.innerHeight && y - height - 6 >= 6
+        ? y - height - 6
+        : Math.max(6, Math.min(y, window.innerHeight - height - 6));
+      el.askPopover.style.left = left + "px";
+      el.askPopover.style.top = top + "px";
+    }
+
+    function askChips(target) {
+      const chips = ["r" + target.revision];
+      if (target.path) {
+        const name = target.path.split("/").filter(Boolean).pop();
+        if (name) chips.push(name);
+        // `action` is the row command (askFile); `actionCode` is the SVN
+        // letter (A/D/M/R) shown as a readable chip.
+        if (target.actionCode) chips.push(S.actions[target.actionCode] || target.actionCode);
+      } else if (target.entry && target.entry.author) {
+        chips.push(target.entry.author);
+      }
+      return chips;
+    }
+
+    function openAsk(action, revision, pathEntry, args, x, y) {
+      closeMenu();
+      askAnchor = document.activeElement;
+      askTarget = { action: action, revision: revision, path: pathEntry ? pathEntry.path : undefined, actionCode: pathEntry ? pathEntry.action : undefined, entry: findEntry(revision), args: args };
+      el.askTitle.textContent = S.askTitle;
+      el.askContext.textContent = "";
+      askChips(askTarget).forEach(function (chip) {
+        const tag = document.createElement("span");
+        tag.className = "ask-chip";
+        tag.setAttribute("role", "listitem");
+        tag.textContent = chip;
+        el.askContext.appendChild(tag);
+      });
+      el.askSuggest.textContent = "";
+      [S.askSuggestReview, S.askSuggestRisks, S.askSuggestTests, S.askSuggestSimplify].forEach(function (text) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "ask-suggest-chip";
+        chip.textContent = text;
+        chip.addEventListener("click", function () {
+          el.askInput.value = text;
+          el.askSend.disabled = false;
+          el.askInput.focus();
+        });
+        el.askSuggest.appendChild(chip);
+      });
+      el.askInput.value = "";
+      el.askInput.placeholder = S.askPlaceholder;
+      el.askInput.setAttribute("aria-label", S.askTitle);
+      el.askHint.textContent = "";
+      el.askSend.disabled = true;
+      el.askPopover.hidden = false;
+      el.askPopover.classList.add("open");
+      positionAsk(x, y);
+      el.askInput.focus({ preventScroll: false });
+    }
+
+    function submitAsk() {
+      if (!askTarget) return;
+      const question = el.askInput.value.trim();
+      if (!question) return;
+      const target = askTarget;
+      const args = Object.assign({}, target.args, { question: question });
+      closeAsk(true);
+      runAction(target.action, args);
+    }
+
+    el.askClose.addEventListener("click", function () { closeAsk(true); });
+    el.askCancel.addEventListener("click", function () { closeAsk(true); });
+    el.askSend.addEventListener("click", submitAsk);
+    el.askInput.addEventListener("input", function () {
+      el.askSend.disabled = !el.askInput.value.trim();
+    });
+    el.askInput.addEventListener("keydown", function (event) {
+      if (event.isComposing) return;
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        submitAsk();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeAsk(true);
+      }
+    });
+
     document.addEventListener("click", function (event) {
+      // composedPath() is captured at dispatch time: the "Ask AI…" item
+      // clears the menu before the click bubbles here, which detaches the
+      // target — contains() would then report it as outside and close the
+      // popover the same click just opened.
+      const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+      const inside = node => path.includes(node) || el.menu.contains(event.target);
       if (!el.filterHelp.contains(event.target) && !el.filterHint.contains(event.target)) setHelp(false);
-      if (!el.menu.contains(event.target) && !el.more.contains(event.target)) {
+      if (!inside(el.menu) && !el.more.contains(event.target)) {
         closeMenu();
+      }
+      if (
+        !el.askPopover.hidden &&
+        !el.askPopover.contains(event.target) &&
+        !inside(el.menu)
+      ) {
+        closeAsk(false);
       }
     });
 
@@ -2100,9 +2564,15 @@
     window.addEventListener("keydown", function (event) {
       if (event.isComposing) return;
       if (event.key === "Escape") {
-        // Layered exit: menu first, then the temporary panes, then compare
-        // mode — one press peels one layer, never several at once.
-        if (el.menu.classList.contains("open")) closeMenu();
+        // Layered exit: menu / ask popover first (whichever is on top), then
+        // the temporary panes, then compare mode — one press peels one layer,
+        // never several at once.
+        if (event.target === el.askInput) {
+          // Handled by the textarea itself (keeps the caret / returns focus).
+          return;
+        }
+        if (!el.askPopover.hidden) { closeAsk(true); }
+        else if (el.menu.classList.contains("open")) closeMenu();
         else if (!el.filterHint.hidden) { setHelp(false); el.filterHelp.focus(); }
         else if (!el.details.hidden && !el.files.hidden) { setDetails(false); el.messageButton.focus(); }
         else if (document.body.classList.contains("show-files")) enterFiles(false);

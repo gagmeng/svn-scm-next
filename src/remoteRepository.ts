@@ -51,6 +51,18 @@ export interface IRemoteRepository {
   diffRange(from: string, to: string, target?: string | Uri): Promise<string>;
 
   /**
+   * The same range patch as raw bytes, undecoded, so the caller can decode
+   * each `Index:` segment with its own encoding. Used by the AI analysis,
+   * which must not mojibake a GBK file next to a UTF-8 one.
+   */
+  diffRangeBuffer(
+    from: string,
+    to: string,
+    target?: string | Uri,
+    signal?: AbortSignal
+  ): Promise<Buffer>;
+
+  /**
    * The unified patch a single revision introduced (`svn diff -c REV`).
    *
    * Used by the log table to count lines per changed file. `target` is the
@@ -121,6 +133,15 @@ export class RemoteRepository implements IRemoteRepository {
     target?: string | Uri
   ): Promise<string> {
     return this.repo.diffRange(from, to, target);
+  }
+
+  public async diffRangeBuffer(
+    from: string,
+    to: string,
+    target?: string | Uri,
+    signal?: AbortSignal
+  ): Promise<Buffer> {
+    return this.repo.diffRangeBuffer(from, to, target, signal);
   }
 
   public async diffRevision(

@@ -7,6 +7,7 @@ import {
   EventEmitter,
   ExtensionContext,
   l10n,
+  Memento,
   Uri,
   window,
   workspace,
@@ -97,6 +98,11 @@ export class SourceControlManager implements IDisposable {
 
   get svn(): Svn {
     return this._svn;
+  }
+
+  /** Per-workspace persistent state (same memento every Repository shares). */
+  get workspaceState(): Memento {
+    return this.extensionContact.workspaceState;
   }
 
   constructor(

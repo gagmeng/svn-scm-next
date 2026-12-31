@@ -1,10 +1,12 @@
 import * as path from "path";
 import { env, l10n } from "vscode";
 import type { CommitGroup, CommitPathInfo } from "./helpers/commitPaths";
+import { getCommitAiStrings } from "./ai/commitMessageAi";
 import { escapeHtml as esc, toScriptJson, webviewScript } from "./webview";
 
 const historyIcon = `<svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" aria-hidden="true"><path d="M2 3v4h4M2 7a6 6 0 1 1 1.5 5M8 4v4l3 2"/></svg>`;
 const diffIcon = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M4.5 2v12M11.5 2v12M2 5.5h2.5M11.5 5.5H14M2 10.5h2.5M11.5 10.5H14"/></svg>`;
+const sparkleIcon = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4z"/><path d="M12.5 10.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>`;
 
 function pathCount(n: number): string {
   return n === 1 ? l10n.t("1 path") : l10n.t("{0} paths", n);
@@ -81,8 +83,12 @@ export function renderCommitMessageHtml(options: {
   styleUri: string;
   message?: string;
   groups: readonly CommitGroup[];
+  aiEnabled?: boolean;
+  modelName?: string;
 }): string {
   const { nonce, cspSource, styleUri, message } = options;
+  const aiEnabled = options.aiEnabled === true;
+  const ai = getCommitAiStrings();
   const groups = options.groups.filter(group => group.paths.length);
   const count = groups.reduce((n, group) => n + group.paths.length, 0);
   const copies =
@@ -110,17 +116,26 @@ export function renderCommitMessageHtml(options: {
       <div class="editor-header">
         <label for="message" id="messageLabel" data-normal="${label}" data-draft="${esc(l10n.t("Current draft"))}">${label}</label>
         <button type="button" id="restoreDraft" class="quiet" hidden>${esc(l10n.t("Restore draft"))}</button>
+        <button type="button" id="aiGenerate" class="quiet ai-generate" title="${esc(ai.generateTitle)}" aria-label="${esc(ai.generateTitle)}"${aiEnabled ? "" : " hidden"}>${sparkleIcon}<span id="aiGenerateLabel">${esc(ai.generate)}</span></button>
         <button type="button" id="pickCommitMessage" class="quiet">${historyIcon}${esc(l10n.t("Use previous message…"))}</button>
       </div>
       <textarea id="message" rows="6" placeholder="${esc(l10n.t("Describe the changes"))}" aria-describedby="shortcut"></textarea>
       <div id="historyChoice" hidden>
-        <span id="candidateLabel" data-history="${esc(l10n.t("Previous commit message"))}" data-restore="${esc(l10n.t("Earlier draft"))}"></span>
+        <span id="candidateLabel" data-history="${esc(l10n.t("Previous commit message"))}" data-restore="${esc(l10n.t("Earlier draft"))}" data-ai="${esc(ai.aiCandidate)}"></span>
         <pre id="candidate" tabindex="0" aria-labelledby="candidateLabel"></pre>
       </div>
       <div id="draftActions" class="choices" role="group" aria-labelledby="question" hidden>
-        <span id="question" data-history="${esc(l10n.t("Replace your draft with this commit message?"))}" data-restore="${esc(l10n.t("Replace the current text with your earlier draft?"))}"></span>
-        <button type="button" id="replaceDraft">${esc(l10n.t("Replace my draft"))}</button>
+        <span id="question" data-history="${esc(l10n.t("Replace your draft with this commit message?"))}" data-restore="${esc(l10n.t("Replace the current text with your earlier draft?"))}" data-ai="${esc(ai.replaceQuestion)}"></span>
+        <button type="button" id="replaceDraft" data-history="${esc(l10n.t("Replace my draft"))}">${esc(l10n.t("Replace my draft"))}</button>
         <button type="button" id="keepDraft">${esc(l10n.t("Keep my draft"))}</button>
+      </div>
+      <div id="aiStatus" class="ai-status" data-kind="idle" hidden>
+        <span id="aiSpinner" class="ai-spinner" aria-hidden="true" hidden></span>
+        <span id="aiStatusText" role="status" aria-live="polite"></span>
+        <button type="button" id="aiStop" class="quiet" title="${esc(ai.stopTitle)}" hidden>${esc(ai.stop)}</button>
+        <button type="button" id="aiRetry" class="quiet" hidden>${esc(ai.retry)}</button>
+        <button type="button" id="aiSettings" class="quiet" hidden>${esc(ai.openSettings)}</button>
+        <span id="aiNotice" class="ai-notice" hidden></span>
       </div>
     </section>
     <header class="targets">
@@ -138,6 +153,11 @@ export function renderCommitMessageHtml(options: {
   </form>
   <script nonce="${nonce}">
     const initialMessage = ${toScriptJson(message ?? "")};
+    const commitAiTexts = ${toScriptJson(ai)};
+    const commitAiInitial = ${toScriptJson({
+      enabled: aiEnabled && count > 0,
+      modelName: options.modelName ?? ""
+    })};
     ${canFind ? webviewScript("path-highlight") : ""}
     ${webviewScript("commit-message")}
   </script>

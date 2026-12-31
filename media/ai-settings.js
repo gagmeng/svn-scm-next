@@ -28,6 +28,14 @@
   let lastFocusBeforeDialog = null;
   let lastFocusBeforeConfirm = null;
   let confirmAction = null;
+  let lastFocusBeforeTransfer = null;
+  /** "export" | "import" | null：当前导入/导出对话框类型。 */
+  let transferMode = null;
+  let transferBusy = false;
+  let transferRequestId = "";
+  let transferReplace = false;
+  let pendingImport = null;
+  let transferCounter = 0;
   /** modelId -> { status: "testing" | "success" | "error", result?, error? } */
   const testStates = new Map();
   /** modelId -> 进行中的 testId */
@@ -338,6 +346,15 @@
     $("addModel").innerHTML = `${panelUiIcons.plus}<span></span>`;
     $("addModel").querySelector("span").textContent = T("addModel");
     $("addModel").title = T("addModelHint");
+    $("importModels").innerHTML = `${panelUiIcons.upload}<span></span>`;
+    $("importModels").querySelector("span").textContent = T("importModels");
+    $("importModels").title = T("importModelsHint");
+    $("exportModels").innerHTML = `${panelUiIcons.download}<span></span>`;
+    $("exportModels").querySelector("span").textContent = T("exportModels");
+    $("exportModels").title = T("exportModelsHint");
+    $("transferClose").innerHTML = panelUiIcons.close;
+    $("transferClose").setAttribute("aria-label", T("close"));
+    $("transferClose").title = T("close");
     $("clearDefault").title = T("clearDefaultHint");
     $("clearDefault").textContent = T("clearDefault");
     $("editorClose").setAttribute("aria-label", T("close"));
@@ -416,6 +433,7 @@
     });
     count.textContent = models.length ? T("modelsCount", filtered.length, models.length) : "";
     $("clearDefault").hidden = !selectedModelId;
+    $("exportModels").disabled = models.length === 0;
     const staleNotice = $("staleNotice");
     if (staleNotice) {
       const stale = Boolean(selectedModelId) && !models.some(model => model.id === selectedModelId);
@@ -1254,7 +1272,7 @@
   }
 
   function unlockFloorIfIdle() {
-    if ($("editorOverlay").hidden && $("confirmOverlay").hidden) {
+    if ($("editorOverlay").hidden && $("confirmOverlay").hidden && $("transferOverlay").hidden) {
       document.body.classList.remove("modal-open");
     }
   }
@@ -1482,6 +1500,23 @@
   function bindEvents() {
     $("addModel").addEventListener("click", openNewDraft);
     $("clearDefault").addEventListener("click", () => post("clearDefault"));
+    $("exportModels").addEventListener("click", requestExport);
+    $("importModels").addEventListener("click", requestImportPick);
+    $("transferOk").addEventListener("click", confirmTransfer);
+    $("transferCancel").addEventListener("click", requestCloseTransfer);
+    $("transferClose").addEventListener("click", requestCloseTransfer);
+    $("transferOverlay").addEventListener("mousedown", event => {
+      if (event.target === $("transferOverlay")) requestCloseTransfer();
+    });
+    $("transferBody").addEventListener("change", event => {
+      if (event.target && event.target.id === "transferIncludeKeys") updateExportNote();
+    });
+    $("transferBody").addEventListener("click", event => {
+      const button = event.target && event.target.closest ? event.target.closest("button[data-mode]") : null;
+      if (!button || transferBusy || transferReplace === (button.dataset.mode === "replace")) return;
+      transferReplace = button.dataset.mode === "replace";
+      updateImportModeUi();
+    });
     $("modelFilter").addEventListener("input", event => {
       filterText = event.target.value;
       renderModelList();
@@ -1723,11 +1758,13 @@
     document.addEventListener("keydown", event => {
       const confirmOpen = !$("confirmOverlay").hidden;
       const editorOpen = !$("editorOverlay").hidden;
-      if (!confirmOpen && !editorOpen) return;
+      const transferOpen = !$("transferOverlay").hidden;
+      if (!confirmOpen && !editorOpen && !transferOpen) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
         if (confirmOpen) closeConfirm();
+        else if (transferOpen) requestCloseTransfer();
         else if (iconPopoverOpen) {
           closeIconPopover();
           $("iconPickerButton").focus();
@@ -1735,7 +1772,7 @@
         return;
       }
       if (event.key === "Tab") {
-        const root = confirmOpen ? $("confirmDialog") : $("editorDialog");
+        const root = confirmOpen ? $("confirmDialog") : transferOpen ? $("transferDialog") : $("editorDialog");
         const items = focusableIn(root);
         if (items.length === 0) return;
         const first = items[0];
@@ -1752,6 +1789,18 @@
         }
         return;
       }
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key === "Enter" &&
+        transferOpen &&
+        !confirmOpen &&
+        !editorOpen &&
+        !transferBusy
+      ) {
+        event.preventDefault();
+        confirmTransfer();
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && editorOpen && !confirmOpen) {
         event.preventDefault();
         submitEditor(false);
@@ -1760,18 +1809,320 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 导入 / 导出 AI 配置
+  // ---------------------------------------------------------------------------
+
+  function nextTransferRequestId(prefix) {
+    transferRequestId = `${prefix}_${++transferCounter}`;
+    return transferRequestId;
+  }
+
+  function updateTransferBusy() {
+    const ok = $("transferOk");
+    const exporting = transferMode === "export";
+    const confirmation = $("transferConfirmRemoval");
+    ok.disabled = transferBusy || (!exporting && pendingImport &&
+      (!pendingImport.valid || (confirmation && !confirmation.checked)));
+    ok.textContent = transferBusy ? T("working") : exporting ? T("exportOk")
+      : !pendingImport ? T("importChooseFile") : transferReplace ? T("importModeReplace") : T("importOk");
+    ok.className = !exporting && transferReplace ? "danger" : "primary";
+    $("transferCancel").textContent = exporting && pendingImport ? T("importBack") : T("cancel");
+    for (const el of $("transferDialog").querySelectorAll("button:not(#transferOk),input")) el.disabled = transferBusy;
+  }
+
+  function showTransferError(text) {
+    const error = $("transferError");
+    if (!error) return;
+    error.textContent = text || "";
+    error.hidden = !text;
+    if (text) error.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function updateExportNote() {
+    const include = $("transferIncludeKeys").checked;
+    const note = $("transferNote");
+    note.textContent = include ? T("exportKeysWarning") : T("exportKeysOmitted");
+    note.classList.toggle("warn", include);
+  }
+
+  // 文件内容只通过 textContent 输出。预览不需要 API Key 和完整请求参数。
+  function appendTransfer(parent, tag, className, text, id) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    if (id) node.id = id;
+    parent.appendChild(node);
+    return node;
+  }
+
+  function transferButton(parent, text, id, action) {
+    const button = appendTransfer(parent, "button", "secondary small", text, id);
+    button.type = "button";
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  function transferCheck(parent, id, text, checked = false) {
+    const label = appendTransfer(parent, "label", "transfer-check");
+    const input = appendTransfer(label, "input", "", "", id);
+    input.type = "checkbox";
+    input.checked = checked;
+    const box = appendTransfer(label, "span", "checkbox-box");
+    box.setAttribute("aria-hidden", "true");
+    box.innerHTML = panelUiIcons.check;
+    appendTransfer(label, "span", "transfer-check-text", text);
+    return input;
+  }
+
+  function renderTransferRows(parent, rows) {
+    const wrap = appendTransfer(parent, "div", "transfer-table-wrap");
+    wrap.tabIndex = 0;
+    const table = appendTransfer(wrap, "table", "transfer-table");
+    const head = table.createTHead().insertRow();
+    for (const key of ["importColumnModel", "importColumnAction", "importColumnKey"]) {
+      appendTransfer(head, "th", "", T(key)).scope = "col";
+    }
+    const actions = { add: "importNew", update: "importUpdate", remove: "importRemove" };
+    const keys = { provided: "importKeyProvided", kept: "importKeyKept", cleared: "importKeyCleared", missing: "importKeyMissing", removed: "importKeyRemoved" };
+    const body = table.createTBody();
+    let shown = 0;
+    const more = transferButton(wrap, T("importMore"), "transferMore", appendPage);
+    function appendPage() {
+      const end = Math.min(shown + 50, rows.length);
+      for (; shown < end; shown++) {
+        const row = rows[shown];
+        const tr = body.insertRow();
+        tr.dataset.action = row.action;
+        const cell = tr.insertCell();
+        appendTransfer(cell, "strong", "", row.name);
+        if (row.oldAddress) {
+          appendTransfer(cell, "span", "transfer-changed", T("importChanged"));
+          appendTransfer(cell, "del", "transfer-address", row.oldAddress);
+        }
+        appendTransfer(cell, "span", "transfer-address", row.address);
+        appendTransfer(tr.insertCell(), "span", "transfer-action", T(actions[row.action]));
+        const key = tr.insertCell();
+        key.textContent = T(keys[row.key]);
+        if (row.key === "cleared") key.className = "transfer-changed";
+      }
+      more.hidden = shown >= rows.length;
+    }
+    appendPage();
+  }
+
+  function updateTransferSelection() {
+    const p = pendingImport.preview;
+    const result = pendingImport.useFileSelection ? p.selected : transferReplace ? p.replace : p.merge;
+    const summary = $("transferSelection");
+    summary.replaceChildren();
+    if (!result) return;
+    appendTransfer(summary, "span", "", T("importGlobal"));
+    appendTransfer(summary, "strong", "", p.current && p.current !== result.global ? `${p.current} → ${result.global}` : result.global);
+    if (result.workspace) {
+      appendTransfer(summary, "span", "", T("importWorkspace"));
+      appendTransfer(summary, "strong", "", result.workspace);
+    }
+  }
+
+  function updateImportModeUi() {
+    for (const button of $("transferBody").querySelectorAll("button[data-mode]")) {
+      const active = (button.dataset.mode === "replace") === transferReplace;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    const hint = $("transferModeHint");
+    hint.textContent = transferReplace ? T("importModeReplaceHint") : T("importModeMergeHint");
+    hint.classList.toggle("warn", transferReplace);
+    const plan = pendingImport.preview;
+    const area = $("transferPlan");
+    area.replaceChildren();
+    const removed = transferReplace ? plan.removed : [];
+    const changes = [T("importAdded", plan.added), T("importUpdated", plan.updated), T("importRemoved", removed.length)];
+    appendTransfer(area, "p", "transfer-counts", changes.join("  ·  ")).setAttribute("role", "status");
+    // 先列出将移除的条目，长列表也能直接看到删除影响。
+    renderTransferRows(area, [...removed, ...plan.rows]);
+    if (plan.fileDefault) {
+      const use = transferCheck(area, "transferUseDefault", T("importFileDefault", plan.fileDefault), pendingImport.useFileSelection);
+      use.addEventListener("change", () => {
+        pendingImport.useFileSelection = use.checked;
+        updateTransferSelection();
+      });
+    }
+    appendTransfer(area, "div", "transfer-selection", "", "transferSelection").setAttribute("aria-live", "polite");
+    updateTransferSelection();
+    if (transferReplace && plan.existing) {
+      const warning = appendTransfer(area, "div", "transfer-removal");
+      if (removed.length) {
+        transferCheck(warning, "transferConfirmRemoval", T("importConfirmRemoval", removed.length))
+          .addEventListener("change", updateTransferBusy);
+      }
+      transferButton(warning, T("importBackup"), "transferBackup", () => openTransferDialog("export"));
+    }
+    updateTransferBusy();
+  }
+
+  function renderTransferBody() {
+    const body = $("transferBody");
+    body.replaceChildren();
+    body.scrollTop = 0;
+    $("transferDialog").classList.toggle("preview", transferMode === "import" && !!pendingImport);
+    if (transferMode === "export") {
+      appendTransfer(body, "p", "transfer-summary", T("exportBody", pendingImport ? pendingImport.preview.existing : models.length));
+      const toggle = appendTransfer(body, "label", "toggle-row transfer-toggle");
+      appendTransfer(toggle, "input", "", "", "transferIncludeKeys").type = "checkbox";
+      appendTransfer(toggle, "span", "switch").setAttribute("aria-hidden", "true");
+      appendTransfer(toggle, "span", "", T("exportIncludeKeys"), "transferIncludeKeysLabel");
+      appendTransfer(body, "p", "transfer-note", "", "transferNote");
+      updateExportNote();
+      appendTransfer(body, "p", "transfer-note", T("exportReview"));
+    } else if (pendingImport) {
+      const p = pendingImport;
+      const file = appendTransfer(body, "div", "transfer-file");
+      const info = appendTransfer(file, "div");
+      appendTransfer(info, "strong", "", p.fileName);
+      appendTransfer(info, "span", "transfer-summary", T("importSummary", p.valid, p.total));
+      transferButton(file, T("importChooseFile"), "transferRepick", pickImportFile);
+      if (p.preview.workspaceOverride) appendTransfer(body, "p", "transfer-note warn", T("importScopeWarning"));
+      if (p.valid) {
+        const group = appendTransfer(body, "div", "segmented transfer-mode");
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", T("importModeLabel"));
+        for (const mode of ["merge", "replace"]) {
+          const button = appendTransfer(group, "button", "segment", T(mode === "merge" ? "importModeMerge" : "importModeReplace"));
+          button.type = "button";
+          button.dataset.mode = mode;
+        }
+        appendTransfer(body, "p", "transfer-note", "", "transferModeHint");
+        appendTransfer(body, "section", "", "", "transferPlan");
+        updateImportModeUi();
+        appendTransfer(body, "p", "transfer-note", T(p.includesApiKeys ? "importKeysIncluded" : "importKeysMissing"));
+      }
+      if (p.invalid.length) {
+        const details = appendTransfer(body, "details", "transfer-invalid");
+        details.open = true;
+        appendTransfer(details, "summary", "transfer-invalid-heading", T("importInvalidHeading", p.skipped));
+        const list = appendTransfer(details, "ul", "transfer-invalid-list");
+        for (const item of p.invalid) {
+          appendTransfer(list, "li", "", item.label
+            ? T("importInvalidItem", item.index, item.label, item.reason || "")
+            : T("importInvalidItemNoLabel", item.index, item.reason || ""));
+        }
+        if (p.skipped > p.invalid.length) appendTransfer(details, "p", "transfer-note", T("importInvalidLimit", p.invalid.length));
+      }
+    } else {
+      appendTransfer(body, "p", "transfer-summary", T("importNoFilePrompt"));
+    }
+    const error = appendTransfer(body, "p", "transfer-error", "", "transferError");
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+  }
+
+  function openTransferDialog(mode) {
+    if (!transferMode) lastFocusBeforeTransfer = document.activeElement;
+    transferMode = mode;
+    transferBusy = false;
+    $("transferIcon").innerHTML = mode === "export" ? panelUiIcons.download : panelUiIcons.upload;
+    $("transferTitle").textContent = T(mode === "export" ? "exportTitle" : "importTitle");
+    renderTransferBody();
+    $("transferOverlay").hidden = false;
+    lockFloor();
+    updateTransferBusy();
+    const target = $("transferIncludeKeys") || $("transferRepick") || $("transferOk");
+    target.focus();
+  }
+
+  function closeTransferDialog() {
+    $("transferOverlay").hidden = true;
+    transferMode = null;
+    transferBusy = transferReplace = false;
+    transferRequestId = "";
+    pendingImport = null;
+    $("transferBody").replaceChildren();
+    unlockFloorIfIdle();
+    lastFocusBeforeTransfer?.focus();
+    lastFocusBeforeTransfer = null;
+  }
+
+  function requestCloseTransfer() {
+    if (transferBusy) return;
+    if (transferMode === "export" && pendingImport) return openTransferDialog("import");
+    if (pendingImport) post("importCancel", { requestId: pendingImport.requestId });
+    closeTransferDialog();
+  }
+
+  function requestExport() {
+    if (transferMode) return;
+    if (!models.length) return showToast(T("exportEmpty"), "info");
+    openTransferDialog("export");
+  }
+
+  function pickImportFile() {
+    if (transferBusy) return;
+    if (pendingImport) {
+      post("importCancel", {requestId:pendingImport.requestId});
+      pendingImport = null;
+      transferReplace = false;
+      renderTransferBody();
+    }
+    transferBusy = true;
+    updateTransferBusy();
+    showTransferError("");
+    post("importPick", { requestId: nextTransferRequestId("import") });
+  }
+
+  function requestImportPick() {
+    if (transferMode) return;
+    openTransferDialog("import");
+    pickImportFile();
+  }
+
+  function confirmTransfer() {
+    if (transferBusy || $("transferOk").disabled) return;
+    if (transferMode === "import" && !pendingImport) return pickImportFile();
+    transferBusy = true;
+    updateTransferBusy();
+    showTransferError("");
+    if (transferMode === "export") {
+      post("exportModels", {
+        includeApiKeys: $("transferIncludeKeys").checked,
+        backup: !!pendingImport,
+        requestId: nextTransferRequestId("export")
+      });
+    } else if (pendingImport) {
+      transferRequestId = pendingImport.requestId;
+      post("importApply", { requestId: transferRequestId, replace: transferReplace, useFileSelection: pendingImport.useFileSelection });
+    }
+  }
+
+  function importSummaryDetail(message) {
+    const parts = [];
+    const added = Number(message.added) || 0;
+    const updated = Number(message.updated) || 0;
+    const removed = Number(message.removed) || 0;
+    const skipped = Number(message.skipped) || 0;
+    if (added > 0) parts.push(T("importAdded", added));
+    if (updated > 0) parts.push(T("importUpdated", updated));
+    if (removed > 0) parts.push(T("importRemoved", removed));
+    if (skipped > 0) parts.push(T("importSkipped", skipped));
+    return parts.join(" · ");
+  }
+
+  // ---------------------------------------------------------------------------
   // 宿主消息
   // ---------------------------------------------------------------------------
 
   function applyState(message) {
+    const previous = new Map(models.map(model => [model.id, model]));
     models = Array.isArray(message.models) ? message.models : [];
     selectedModelId = message.selectedModelId || null;
-    const existingIds = new Set(models.map(model => model.id));
-    for (const id of Array.from(testStates.keys())) {
-      if (!existingIds.has(id)) testStates.delete(id);
-    }
-    for (const id of Array.from(activeTests.keys())) {
-      if (!existingIds.has(id)) activeTests.delete(id);
+    const next = new Map(models.map(model => [model.id, model]));
+    for (const id of new Set([...testStates.keys(), ...activeTests.keys()])) {
+      const current = next.get(id);
+      if (current && JSON.stringify(previous.get(id)) === JSON.stringify(current)) continue;
+      const testId = activeTests.get(id);
+      if (testId) post("cancelTest", { id, testId });
+      testStates.delete(id);
+      activeTests.delete(id);
     }
     if (draft && draft.id) {
       const stillThere = models.find(model => model.id === draft.id);
@@ -1826,6 +2177,7 @@
         break;
       }
       case "testResult": {
+        if (message.testId !== activeTests.get(message.id)) break;
         activeTests.delete(message.id);
         if (!models.some(model => model.id === message.id)) {
           testStates.delete(message.id);
@@ -1896,6 +2248,46 @@
           defaultCleared: "defaultCleared"
         }[message.action];
         if (key) showToast(T(key), "success");
+        break;
+      }
+      case "exportResult": {
+        if (transferMode !== "export" || !transferBusy || transferRequestId !== message.requestId) break;
+        transferBusy = false;
+        if (message.ok) {
+          if (pendingImport) openTransferDialog("import");
+          else closeTransferDialog();
+          showToast(T("exportedModels", message.count || 0), "success", message.path || "");
+        } else {
+          updateTransferBusy();
+          if (!message.cancelled) showTransferError(message.error || T("exportFailed"));
+          $("transferOk").focus();
+        }
+        break;
+      }
+      case "importPreview": {
+        if (transferMode !== "import" || !transferBusy || pendingImport || transferRequestId !== message.requestId) break;
+        transferBusy = false;
+        if (message.ok && message.preview) {
+          pendingImport = { ...message, useFileSelection: false };
+          transferReplace = false;
+          openTransferDialog("import");
+        } else {
+          updateTransferBusy();
+          if (!message.cancelled) showTransferError(message.error || T("importFailed"));
+          $("transferOk").focus();
+        }
+        break;
+      }
+      case "importResult": {
+        if (transferMode !== "import" || !transferBusy || !pendingImport || message.requestId !== pendingImport.requestId) break;
+        transferBusy = false;
+        if (message.ok) {
+          closeTransferDialog();
+          showToast(T("importedModels", message.total), "success", importSummaryDetail(message));
+        } else {
+          updateTransferBusy();
+          showTransferError(message.error || T("importFailed"));
+        }
         break;
       }
       case "error": {

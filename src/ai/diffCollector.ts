@@ -1,5 +1,6 @@
 "use strict";
 
+import * as path from "path";
 import { Repository } from "../repository";
 import { Resource } from "../resource";
 import { Status } from "../common/types";
@@ -7,37 +8,89 @@ import { detectEncoding } from "../encoding";
 import { configuration } from "../helpers/configuration";
 import { iconv } from "../vscodeModules";
 
-const MAX_DIFF_LENGTH = 10000;
+export const MAX_DIFF_LENGTH = 10000;
+const INDEX_MARKER = Buffer.from("Index: ", "ascii");
 
 /** SVN prints this marker instead of a unified diff for binary files. */
-const BINARY_DIFF_MARKER = "Cannot display: file marked as a binary type";
+export const BINARY_DIFF_MARKER =
+  "Cannot display: file marked as a binary type";
+
+/** What stripping binary sections removed, so the caller can disclose it. */
+export interface IStrippedDiff {
+  readonly diff: string;
+  /** Basenames of the binary sections that were dropped. */
+  readonly skipped: string[];
+}
 
 /**
- * Strip binary-file sections from a unified diff.
- *
- * `svn diff` emits the marker line followed by the file's property diff (if
- * any). Feeding raw binary bytes to the language model wastes tokens and can
- * produce garbled output, so those sections are dropped entirely.
+ * Strip binary-file sections from a unified diff and report what was
+ * dropped. Each file's section starts at an `Index: <path>` line; a section
+ * is dropped whole as soon as the binary marker appears in it, so its
+ * `Index:` header, `===` rule and any property-changes header never stay
+ * behind as a dangling half-section. The recorded basenames feed the
+ * disclosure shown next to the analysis.
  */
-function stripBinarySections(diff: string): string {
+export function stripBinarySectionsWithReport(diff: string): IStrippedDiff {
   const lines = diff.split(/\r?\n/);
   const result: string[] = [];
-  let skipping = false;
+  const skipped: string[] = [];
+  let section: string[] = [];
+  let sectionName: string | undefined;
+  let sectionBinary = false;
+
+  const flush = () => {
+    if (section.length > 0 && !sectionBinary) {
+      for (const line of section) {
+        result.push(line);
+      }
+    }
+  };
 
   for (const line of lines) {
-    if (line.startsWith("Index: ") || line.startsWith("=== ")) {
-      skipping = false;
-    }
-    if (line.includes(BINARY_DIFF_MARKER)) {
-      skipping = true;
+    if (line.startsWith("Index: ")) {
+      flush();
+      section = [line];
+      sectionName = line.slice("Index: ".length).trim();
+      sectionBinary = false;
       continue;
     }
-    if (!skipping) {
-      result.push(line);
+    section.push(line);
+    if (line.includes(BINARY_DIFF_MARKER)) {
+      sectionBinary = true;
+      if (sectionName) {
+        const name = sectionName.split("/").filter(Boolean).pop();
+        if (name && !skipped.includes(name)) {
+          skipped.push(name);
+        }
+      }
     }
   }
+  flush();
 
-  return result.join("\n");
+  return { diff: result.join("\n"), skipped };
+}
+
+/**
+ * Keep the head and the tail of an over-long text, marking the cut in the
+ * middle. The head carries the file list and early hunks; the tail often
+ * carries the most recent change — truncating only the head silently drops
+ * the latter.
+ */
+export function truncateHeadAndTail(
+  text: string,
+  maxLength: number
+): { text: string; truncated: boolean } {
+  if (text.length <= maxLength) {
+    return { text, truncated: false };
+  }
+  const half = Math.floor(maxLength / 2);
+  return {
+    text:
+      text.substring(0, half) +
+      "\n... (truncated) ...\n" +
+      text.substring(text.length - half),
+    truncated: true
+  };
 }
 
 /**
@@ -47,7 +100,7 @@ function stripBinarySections(diff: string): string {
  * encodings the individual file contents use.
  */
 export function splitDiffSegments(buffer: Buffer): Buffer[] {
-  const marker = Buffer.from("Index: ", "ascii");
+  const marker = INDEX_MARKER;
   const segments: Buffer[] = [];
   let start = 0;
 
@@ -88,6 +141,24 @@ export function decodeSegment(segment: Buffer): string {
   return iconv.decode(segment, encoding);
 }
 
+/**
+ * Turn raw `svn diff` output into prompt-ready text: split per file, decode
+ * each file with its own encoding, drop binary sections and report which
+ * files were binary. The shared pipeline behind the AI analysis (staged
+ * changes, a revision range, a single file) — `collectDiff` uses it too.
+ */
+export interface IDecodedDiff {
+  readonly diff: string;
+  /** Basenames of binary sections that were dropped. */
+  readonly skippedBinary: string[];
+}
+
+export function decodeDiffBuffer(buffer: Buffer): IDecodedDiff {
+  const decoded = splitDiffSegments(buffer).map(decodeSegment).join("");
+  const stripped = stripBinarySectionsWithReport(decoded);
+  return { diff: stripped.diff, skippedBinary: stripped.skipped };
+}
+
 /** What a diff collection produced, including how lossy it is. */
 export interface ICollectedDiff {
   /** The prompt-ready unified diff, possibly truncated. */
@@ -100,6 +171,85 @@ export interface ICollectedDiff {
    * produces a commit message that claims changes it never saw.
    */
   readonly truncated: boolean;
+  /** Basenames of the binary sections that were dropped. */
+  readonly skippedBinary: readonly string[];
+}
+
+/** Index 使用本地文件系统路径。没有工作目录时，只能比较同为相对或同为绝对的完整路径。 */
+function pathKey(file: string, root?: string): string {
+  const normalized = root ? path.resolve(root, file) : path.normalize(file);
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+/** SVN 的路径头按进程编码输出，不能用正文编码解读，也不能对本地文件名做 URL 解码。 */
+function selectedSection(
+  segment: Buffer,
+  selected: ReadonlyMap<string, string>,
+  root?: string
+): string | undefined {
+  const newline = segment.indexOf(0x0a);
+  if (
+    newline < 0 ||
+    !segment.subarray(0, INDEX_MARKER.length).equals(INDEX_MARKER)
+  ) {
+    return undefined;
+  }
+  const end = segment[newline - 1] === 0x0d ? newline - 1 : newline;
+  const name = segment.subarray(INDEX_MARKER.length, end);
+  if (!name.length) return undefined;
+
+  const utf8 = name.toString("utf8");
+  // 短中文名可能不足以探测编码。只接受能无损往返、且完整路径命中的结果。
+  const encodings = utf8.includes("�")
+    ? [detectEncoding(name), "gb18030"]
+    : ["utf8"];
+  for (const encoding of encodings) {
+    if (!encoding || !iconv.encodingExists(encoding)) continue;
+    const file = iconv.decode(name, encoding);
+    if (
+      !selected.has(pathKey(file, root)) ||
+      !name.equals(iconv.encode(file, encoding))
+    )
+      continue;
+
+    // --- 和 +++ 行也含本地编码的文件名，从首个文本块开始单独识别正文编码。
+    const hunk = segment.indexOf("\n@@ ");
+    const split = hunk < 0 ? newline + 1 : hunk + 1;
+    return (
+      iconv.decode(segment.subarray(0, split), encoding) +
+      decodeSegment(segment.subarray(split))
+    );
+  }
+  return undefined;
+}
+
+/** 提交计划和暂存区共用完整路径白名单。新增、删除目录在 SVN 1.9.7 下即使空深度也可能递归。 */
+export async function collectDiffForPaths(
+  repository: Pick<Repository, "patchBuffer"> &
+    Partial<Pick<Repository, "workspaceRoot">>,
+  paths: readonly string[],
+  maxLength: number = MAX_DIFF_LENGTH,
+  root = repository.workspaceRoot
+): Promise<ICollectedDiff> {
+  const selected = new Map(paths.map(file => [pathKey(file, root), file]));
+  if (selected.size === 0) {
+    return { diff: "", fileCount: 0, truncated: false, skippedBinary: [] };
+  }
+  const buffer = await repository.patchBuffer([...selected.values()], "empty");
+  // 同一路径可能另有属性段。只去掉重复段，先过滤再统计二进制文件和截断。
+  const sections = new Set<string>();
+  for (const segment of splitDiffSegments(buffer)) {
+    const section = selectedSection(segment, selected, root);
+    if (section) sections.add(section);
+  }
+  const decoded = stripBinarySectionsWithReport([...sections].join(""));
+  const kept = truncateHeadAndTail(decoded.diff, maxLength);
+  return {
+    diff: kept.text,
+    fileCount: selected.size,
+    truncated: kept.truncated,
+    skippedBinary: decoded.skipped
+  };
 }
 
 /**
@@ -108,42 +258,10 @@ export interface ICollectedDiff {
 export async function collectDiff(
   repository: Repository
 ): Promise<ICollectedDiff> {
-  const empty: ICollectedDiff = { diff: "", fileCount: 0, truncated: false };
   const staged = repository.stagedChanges.resourceStates as Resource[];
-
-  if (staged.length === 0) {
-    return empty;
-  }
-
   const filePaths = staged
     .filter(r => r.type !== Status.UNVERSIONED && r.type !== Status.IGNORED)
     .map(r => r.resourceUri.fsPath);
 
-  if (filePaths.length === 0) {
-    return empty;
-  }
-
-  const buffer = await repository.patchBuffer(filePaths);
-  // The buffer arrives undecoded; `toString("utf8")` on it produced mojibake
-  // for every non-UTF-8 source file, which the language model then echoed.
-  const diff = stripBinarySections(
-    splitDiffSegments(buffer).map(decodeSegment).join("")
-  );
-
-  if (diff.length > MAX_DIFF_LENGTH) {
-    // Keep both the head and the tail: the head carries the file list and
-    // early hunks, the tail often carries the most recent changes. Truncating
-    // only the head would silently drop the latter.
-    const half = Math.floor(MAX_DIFF_LENGTH / 2);
-    return {
-      diff:
-        diff.substring(0, half) +
-        "\n... (truncated) ...\n" +
-        diff.substring(diff.length - half),
-      fileCount: filePaths.length,
-      truncated: true
-    };
-  }
-
-  return { diff, fileCount: filePaths.length, truncated: false };
+  return collectDiffForPaths(repository, filePaths);
 }

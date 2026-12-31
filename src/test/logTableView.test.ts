@@ -1,12 +1,25 @@
 import * as assert from "assert";
-import { commands, Disposable, EventEmitter, extensions } from "vscode";
 import {
+  commands,
+  Disposable,
+  EventEmitter,
+  extensions,
+  Memento,
+  Uri,
+  window
+} from "vscode";
+import { AiAnalysisPanel, IAiAnalysisRequest } from "../ai/aiAnalysisPanel";
+import { customModelStore } from "../ai/customModelStore";
+import { configuration } from "../helpers/configuration";
+import {
+  IRowArgs,
   LogTableController,
   ITableState
 } from "../historyView/logTableController";
 import { LogTableView } from "../historyView/logTableView";
-import { ILogPage, ILogSourceInfo } from "../historyView/common";
+import { ICachedLog, ILogPage, ILogSourceInfo } from "../historyView/common";
 import { RepoLogProvider } from "../historyView/repoLogProvider";
+import { IRemoteRepository } from "../remoteRepository";
 import { ISvnLogEntry } from "../common/types";
 
 /**
@@ -90,8 +103,31 @@ class FakeProvider {
   }
 
   /** The compare- revisions path needs this; the tests here never diff. */
-  getCachedLog(_key: string) {
-    return undefined;
+  getCachedLog(_key: string): ICachedLog | undefined {
+    return this.cachedLogs.get(_key);
+  }
+
+  /** Log sources with a repository behind them, for AI analysis routing. */
+  private readonly cachedLogs = new Map<string, ICachedLog>();
+  private disclosureMemento: Memento | undefined;
+
+  setAiTarget(key: string, repo: IRemoteRepository, memento?: Memento) {
+    const uri = Uri.parse(key);
+    this.cachedLogs.set(key, {
+      entries: this.data.get(key)?.entries ?? [],
+      svnTarget: uri,
+      isComplete: this.data.get(key)?.isComplete ?? true,
+      repo,
+      persisted: { commitFrom: "HEAD" },
+      order: 0
+    });
+    if (memento) {
+      this.disclosureMemento = memento;
+    }
+  }
+
+  aiDisclosureMemento(): Memento | undefined {
+    return this.disclosureMemento;
   }
 
   cancelLoadAll(_key: string) {
@@ -590,6 +626,215 @@ suite("Log table substrate", () => {
         "one's statistics must not appear on two's state"
       );
       controller.dispose();
+    });
+
+    suite("AI 分组路由与状态", () => {
+      const saved = {
+        configGet: configuration.get,
+        showErrorMessage: window.showErrorMessage,
+        showInformationMessage: window.showInformationMessage,
+        open: AiAnalysisPanel.open
+      };
+      let settings: Record<string, unknown>;
+      let opened: IAiAnalysisRequest[];
+
+      setup(() => {
+        settings = {
+          "ai.enabled": true,
+          "ai.model": "",
+          "ai.customModels": []
+        };
+        (configuration as unknown as Record<string, unknown>).get = (
+          section: string,
+          fallback?: unknown
+        ) => (section in settings ? settings[section] : fallback);
+        const errors: string[] = [];
+        (window as unknown as Record<string, unknown>).showErrorMessage = (
+          message: string
+        ) => {
+          errors.push(message);
+          return Promise.resolve(undefined);
+        };
+        (window as unknown as Record<string, unknown>).showInformationMessage =
+          () => Promise.resolve(undefined);
+        opened = [];
+        (
+          AiAnalysisPanel as unknown as {
+            open: (r: IAiAnalysisRequest) => unknown;
+          }
+        ).open = (request: IAiAnalysisRequest) => {
+          opened.push(request);
+          return undefined;
+        };
+      });
+
+      teardown(() => {
+        (configuration as unknown as Record<string, unknown>).get =
+          saved.configGet;
+        (window as unknown as Record<string, unknown>).showErrorMessage =
+          saved.showErrorMessage;
+        (window as unknown as Record<string, unknown>).showInformationMessage =
+          saved.showInformationMessage;
+        (AiAnalysisPanel as unknown as { open: unknown }).open = saved.open;
+      });
+
+      function aiProvider(memento?: Memento) {
+        const provider = new FakeProvider();
+        provider.addSource("svn://one", [entry("7"), entry("6")], true);
+        const repo = {
+          getRepositoryRoot: () => "svn://one",
+          diffRangeBuffer: async () => Buffer.from("", "utf8")
+        } as unknown as IRemoteRepository;
+        provider.setAiTarget("svn://one", repo, memento);
+        return provider;
+      }
+
+      function dispatch(
+        controller: LogTableController,
+        action: string,
+        args: IRowArgs
+      ) {
+        return controller.handleMessage({
+          command: "runCommand",
+          action,
+          args
+        });
+      }
+
+      test("state 默认携带 aiEnabled 与模型名；提示关闭后动作被拒绝并给出提示", async () => {
+        const provider = aiProvider();
+        const { controller, posted } = controllerFor(provider);
+        await controller.handleMessage({ command: "ready" });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const state = posted.at(-1)!;
+        assert.strictEqual(state.aiEnabled, true);
+        assert.strictEqual(state.aiModelName, undefined);
+
+        settings["ai.enabled"] = false;
+        (
+          customModelStore as unknown as { _onDidChange: EventEmitter<void> }
+        )._onDidChange.fire();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.strictEqual(posted.at(-1)?.aiEnabled, false);
+
+        const errors: string[] = [];
+        (window as unknown as Record<string, unknown>).showErrorMessage = (
+          message: string
+        ) => {
+          errors.push(message);
+          return Promise.resolve(undefined);
+        };
+        await dispatch(controller, "analyzeRevision", { revision: "7" });
+        assert.strictEqual(opened.length, 0);
+        assert.ok(
+          errors.some(message => message.includes("svn.ai.enabled")),
+          "关闭 AI 时给出提示而非静默忽略"
+        );
+        controller.dispose();
+      });
+
+      test("分析动作把行、来源与仓库路由给面板，提问动作透传问题", async () => {
+        const memento = {
+          get: () => true,
+          update: async () => undefined,
+          keys: () => []
+        } as unknown as Memento;
+        const provider = aiProvider(memento);
+        const { controller } = controllerFor(provider);
+        await controller.handleMessage({ command: "ready" });
+
+        await dispatch(controller, "analyzeRevision", { revision: "7" });
+        await dispatch(controller, "reviewRevision", { revision: "7" });
+        await dispatch(controller, "purposeRevision", { revision: "7" });
+        await dispatch(controller, "testsRevision", { revision: "7" });
+        assert.deepStrictEqual(
+          opened.map(request => [request.kind, request.preset]),
+          [
+            ["revision", "analyze"],
+            ["revision", "review"],
+            ["revision", "purpose"],
+            ["revision", "tests"]
+          ]
+        );
+        assert.strictEqual(opened[0].logTarget.toString(), "svn://one");
+        assert.strictEqual(opened[0].entry.revision, "7");
+        assert.strictEqual(opened[0].memento, memento);
+
+        await dispatch(controller, "analyzeRange", {
+          revision: "7",
+          from: "6"
+        });
+        const range = opened.at(-1)!;
+        assert.strictEqual(range.kind, "range");
+        assert.strictEqual(range.args.from, "6");
+        assert.strictEqual(range.args.revision, "7");
+
+        await dispatch(controller, "analyzeFile", {
+          revision: "7",
+          path: "/trunk/a.txt",
+          action: "M"
+        });
+        const file = opened.at(-1)!;
+        assert.strictEqual(file.kind, "file");
+        assert.deepStrictEqual(file.args, {
+          revision: "7",
+          path: "/trunk/a.txt",
+          action: "M",
+          from: undefined,
+          question: undefined
+        });
+
+        // 空问题不会打开面板；非空问题透传到 ask 请求。
+        const before = opened.length;
+        await dispatch(controller, "askRevision", {
+          revision: "7",
+          question: "   "
+        });
+        assert.strictEqual(opened.length, before);
+        await dispatch(controller, "askFile", {
+          revision: "7",
+          path: "/trunk/a.txt",
+          action: "M",
+          question: " 为什么会这样？ "
+        });
+        const ask = opened.at(-1)!;
+        assert.strictEqual(ask.kind, "ask");
+        assert.strictEqual(ask.args.question, "为什么会这样？");
+        assert.strictEqual(ask.args.path, "/trunk/a.txt");
+        controller.dispose();
+      });
+
+      test("无缓存来源或文件动作缺少路径时不打开面板", async () => {
+        const provider = new FakeProvider();
+        provider.addSource("svn://one", [entry("7")], true);
+        const { controller } = controllerFor(provider);
+        await controller.handleMessage({ command: "ready" });
+        await dispatch(controller, "analyzeRevision", { revision: "7" });
+        assert.strictEqual(opened.length, 0);
+
+        const second = aiProvider();
+        const made = controllerFor(second);
+        await made.controller.handleMessage({ command: "ready" });
+        await dispatch(made.controller, "analyzeFile", { revision: "7" });
+        assert.strictEqual(opened.length, 0);
+        made.controller.dispose();
+        controller.dispose();
+      });
+
+      test("dispose 后模型变化不再触发状态回发", async () => {
+        const provider = aiProvider();
+        const { controller, posted } = controllerFor(provider);
+        await controller.handleMessage({ command: "ready" });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const before = posted.length;
+        controller.dispose();
+        settings["ai.model"] = "custom:gone";
+        (
+          customModelStore as unknown as { _onDidChange: EventEmitter<void> }
+        )._onDidChange.fire();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.strictEqual(posted.length, before);
+      });
     });
   });
 

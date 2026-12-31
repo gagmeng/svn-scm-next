@@ -4,6 +4,7 @@ import {
   Disposable,
   Event,
   EventEmitter,
+  Memento,
   Uri,
   l10n,
   window,
@@ -319,6 +320,16 @@ export class RepoLogProvider implements Disposable {
    */
   public getCachedLog(key: string): ICachedLog | undefined {
     return this.logCache.get(key);
+  }
+
+  /**
+   * A `Memento` for one-time AI disclosures on actions that target a log
+   * source rather than a repository. A remote-only log source has no
+   * `Repository` to ask; the workspace state is what `Repository.memento`
+   * returns too, so the acknowledgement stays per-workspace either way.
+   */
+  public aiDisclosureMemento(): Memento | undefined {
+    return this.sourceControlManager.workspaceState;
   }
 
   /**

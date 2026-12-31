@@ -706,7 +706,7 @@ export interface StreamResult {
  */
 export async function streamModelText(
   model: CustomModelInput,
-  prompt: string,
+  prompt: string | readonly { role: "user" | "assistant"; content: string }[],
   options: StreamOptions = {}
 ): Promise<StreamResult> {
   const started = Date.now();

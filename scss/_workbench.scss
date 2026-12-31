@@ -29,7 +29,7 @@ body.vscode-light {
   --err-ink: color-mix(in srgb, var(--vscode-errorForeground, var(--vscode-editorError-foreground, #e5534b)) 72%, #000);
   --warn-ink: color-mix(in srgb, var(--vscode-editorWarning-foreground, #bf8803) 66%, #000);
   --ok-ink: color-mix(in srgb, var(--vscode-testing-iconPassed, var(--vscode-charts-green, #3fa34d)) 50%, #000);
-  --accent-ink: color-mix(in srgb, var(--accent) 80%, #000);
+  --accent-ink: color-mix(in srgb, var(--accent) 72%, #000);
   --git-added-ink: color-mix(in srgb, var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--fg))) 80%, #000);
   --git-modified-ink: color-mix(in srgb, var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, var(--fg))) 80%, #000);
   --git-deleted-ink: color-mix(in srgb, var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, var(--fg))) 80%, #000);

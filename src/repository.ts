@@ -1293,6 +1293,22 @@ export class Repository implements IRemoteRepository {
   }
 
   /**
+   * The patch between two revisions as raw bytes. Used by the AI analysis to
+   * decode each file segment with its own encoding; `Operation.Patch` is
+   * read-only, so this neither shows progress nor rescans the working copy.
+   */
+  public async diffRangeBuffer(
+    from: string,
+    to: string,
+    target?: string | Uri,
+    signal?: AbortSignal
+  ): Promise<Buffer> {
+    return this.run(Operation.Patch, () =>
+      this.repository.diffRangeBuffer(from, to, target, signal)
+    );
+  }
+
+  /**
    * The patch a single revision introduced. Used by the log table to count
    * added/deleted/modified lines per file; `Operation.Patch` is read-only, so
    * this neither shows progress nor rescans the working copy.
@@ -1306,8 +1322,10 @@ export class Repository implements IRemoteRepository {
     );
   }
 
-  public async patchBuffer(files: string[]) {
-    return this.run(Operation.Patch, () => this.repository.patchBuffer(files));
+  public async patchBuffer(files: string[], depth?: "empty") {
+    return this.run(Operation.Patch, () =>
+      this.repository.patchBuffer(files, depth)
+    );
   }
 
   public async patchChangelist(changelistName: string) {

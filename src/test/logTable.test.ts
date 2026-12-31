@@ -1660,6 +1660,651 @@ suite("Log table view script", () => {
     assert.equal(open.args.path, "/trunk/src/widget.ts");
   });
 
+  test("提交行右键菜单给出 AI 分组：固定分析收入子菜单，区间分析与自定义提问在一级", async () => {
+    const { window, posted } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    const menu = doc.getElementById("menu");
+
+    rows(window)[0].dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+
+    const group = menu.querySelector(".menu-group");
+    assert.ok(group, "the AI group heading is present");
+    assert.equal(group.textContent, strings.aiGroup);
+    assert.ok(
+      group.querySelector("svg"),
+      "the group heading carries a sparkle icon"
+    );
+
+    // The first level holds only Ask AI… and the AI submenu trigger.
+    const topLevel = Array.from(
+      menu.querySelectorAll(
+        ":scope > button.item, :scope > .menu-sub > .sub-trigger"
+      )
+    ) as any[];
+    const ask = topLevel.find(b => b.textContent === strings.askAi) as any;
+    assert.ok(ask, "Ask AI… sits at the top level");
+    assert.ok(ask.querySelector(".item-icon svg"), "Ask AI… has a chat icon");
+    const trigger = topLevel.find(b =>
+      b.classList.contains("sub-trigger")
+    ) as any;
+    assert.ok(trigger, "fixed analyses live in an AI submenu");
+    assert.equal(trigger.textContent, strings.aiGroup);
+    assert.equal(trigger.getAttribute("aria-haspopup"), "menu");
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.ok(trigger.querySelector(".item-icon svg"));
+    assert.equal(
+      topLevel.filter(b => b.textContent === strings.analyzeRevision).length,
+      0,
+      "Analyze this revision must not sit at the top level"
+    );
+
+    // The submenu opens lazily on click and lists the four fixed actions.
+    const wrap = trigger.parentElement;
+    const sub = wrap.querySelector(".menu-submenu") as HTMLElement;
+    assert.ok(sub.hidden);
+    assert.equal(
+      sub.querySelectorAll("button").length,
+      0,
+      "lazy: nothing before opening"
+    );
+    trigger.click();
+    assert.ok(!sub.hidden);
+    assert.equal(trigger.getAttribute("aria-expanded"), "true");
+    assert.deepStrictEqual(
+      Array.from(sub.querySelectorAll("button.item")).map(
+        (b: any) => b.textContent
+      ),
+      [
+        strings.analyzeRevision,
+        strings.reviewRevision,
+        strings.purposeRevision,
+        strings.testsRevision
+      ]
+    );
+    for (const item of Array.from(
+      sub.querySelectorAll("button.item")
+    ) as any[]) {
+      assert.ok(
+        item.querySelector(".item-icon svg"),
+        `${item.textContent} has an icon`
+      );
+    }
+
+    // Each item sends its own action with the row's args.
+    for (const [label, action] of [
+      [strings.analyzeRevision, "analyzeRevision"],
+      [strings.reviewRevision, "reviewRevision"],
+      [strings.purposeRevision, "purposeRevision"],
+      [strings.testsRevision, "testsRevision"]
+    ] as const) {
+      rows(window)[0].dispatchEvent(
+        new window.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10
+        })
+      );
+      menu.querySelector(".sub-trigger").click();
+      const item = Array.from(
+        menu.querySelectorAll(".menu-submenu button.item")
+      ).find((b: any) => b.textContent === label) as any;
+      item.click();
+      const sent = posted.filter(m => m.command === "runCommand").at(-1);
+      assert.equal(sent.action, action);
+      assert.deepEqual(
+        {
+          revision: sent.args.revision,
+          path: sent.args.path,
+          action: sent.args.action
+        },
+        { revision: "12", path: undefined, action: undefined }
+      );
+    }
+
+    // The submenu also opens from the keyboard and closes back to its trigger.
+    rows(window)[0].dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    const again = menu.querySelector(".sub-trigger") as any;
+    again.focus();
+    again.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key: "ArrowRight",
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    const sub2 = menu.querySelector(".menu-submenu") as HTMLElement;
+    assert.ok(!sub2.hidden);
+    assert.equal(doc.activeElement, sub2.querySelector("button"));
+    doc.activeElement.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key: "ArrowLeft",
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    assert.ok(sub2.hidden);
+    assert.equal(doc.activeElement, again);
+
+    // No emoji anywhere in the menu.
+    assert.ok(
+      !/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(menu.textContent || "")
+    );
+    window.close();
+  });
+
+  test("钉住的锚点在提交行菜单里提供区间分析，文件行菜单提供文件分析与提问", async () => {
+    const { window, posted } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    const menu = doc.getElementById("menu");
+    const contextAt = (row: Element) =>
+      row.dispatchEvent(
+        new window.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10
+        })
+      );
+    const list = rows(window);
+    list[2].dispatchEvent(
+      new window.MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        ctrlKey: true
+      })
+    );
+    contextAt(list[0]);
+    // 文件行：Analyze this file change + Ask AI…
+    doc.querySelector("#filesBody .file-row").dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    const fileAnalyze = Array.from(menu.querySelectorAll("button.item")).find(
+      (b: any) => b.textContent === strings.analyzeFile
+    ) as any;
+    assert.ok(fileAnalyze, "the file row offers Analyze this file change");
+    fileAnalyze.click();
+    let sent = posted.filter(m => m.command === "runCommand").at(-1);
+    assert.equal(sent.action, "analyzeFile");
+    assert.equal(sent.args.revision, "12");
+    assert.equal(sent.args.path, "/trunk/src/widget.ts");
+    assert.equal(sent.args.action, "M");
+
+    // 锚点：r9 钉住后右键 r12 → AI 子菜单首项 Analyze r9..r12
+    contextAt(list[0]);
+    menu.querySelector(".sub-trigger").click();
+    const range = Array.from(
+      menu.querySelectorAll(".menu-submenu button.item")
+    ).find(
+      (b: any) =>
+        b.textContent ===
+        strings.analyzeRange.replace("{0}", "9").replace("{1}", "12")
+    ) as any;
+    assert.ok(range, "the anchored pair offers Analyze r9..r12");
+    assert.equal(
+      menu.querySelector(".menu-submenu button.item"),
+      range,
+      "range analysis is first in the submenu"
+    );
+    range.click();
+    sent = posted.filter(m => m.command === "runCommand").at(-1);
+    assert.equal(sent.action, "analyzeRange");
+    assert.equal(sent.args.revision, "12");
+    assert.equal(sent.args.from, "9");
+    window.close();
+  });
+
+  test("ai.enabled 关闭或宿主未下发开关时，AI 分组随开关显示，更多菜单始终没有 AI 项", async () => {
+    const { window } = openDom();
+    await postState(
+      window,
+      state({ aiEnabled: false, aiModelName: undefined })
+    );
+    const doc = window.document;
+    const menu = doc.getElementById("menu");
+    rows(window)[0].dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    assert.ok(!menu.querySelector(".menu-group"));
+    assert.ok(!menu.querySelector(".sub-trigger"));
+    assert.ok(!menu.textContent.includes(strings.askAi));
+    rows(window)[0].dispatchEvent(
+      new window.MouseEvent("click", { bubbles: true })
+    );
+    doc.querySelector("#filesBody .file-row").dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    assert.ok(!menu.querySelector(".menu-group"));
+    assert.ok(!menu.textContent.includes(strings.askAi));
+    assert.ok(!menu.textContent.includes(strings.analyzeFile));
+
+    // 未带 aiEnabled 的旧宿主状态按开启处理，菜单仍然出现 AI 分组。
+    await postState(window, state());
+    rows(window)[0].dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    assert.ok(menu.querySelector(".menu-group"));
+
+    // More 菜单从不包含 AI 项。
+    doc.getElementById("more").click();
+    assert.ok(!menu.textContent.includes(strings.aiGroup));
+    assert.ok(!menu.textContent.includes(strings.askAi));
+    window.close();
+  });
+
+  test("向 AI 提问浮层：上下文与建议 chips、Enter 发送、Shift+Enter 换行、Esc 取消并归还焦点", async () => {
+    const { window, posted } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    const menu = doc.getElementById("menu");
+    const popover = doc.getElementById("askPopover");
+    const input = doc.getElementById("askInput") as HTMLTextAreaElement;
+    const send = doc.getElementById("askSend") as HTMLButtonElement;
+    rows(window)[0].dispatchEvent(
+      new window.MouseEvent("click", { bubbles: true })
+    );
+    const fileRow = doc.querySelector("#filesBody .file-row");
+    fileRow.dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    const ask = Array.from(menu.querySelectorAll("button.item")).find(
+      (b: any) => b.textContent === strings.askAi
+    ) as any;
+    assert.ok(ask, "the file menu offers Ask AI…");
+    ask.click();
+    assert.ok(popover.hidden === false);
+    assert.ok(
+      menu.classList.contains("open") === false,
+      "the menu closes when the popover opens"
+    );
+    assert.equal(doc.activeElement, input);
+    assert.equal(doc.getElementById("askTitle").textContent, strings.askTitle);
+    assert.equal(input.placeholder, strings.askPlaceholder);
+    assert.deepStrictEqual(
+      Array.from(doc.querySelectorAll("#askContext .ask-chip")).map(
+        (c: any) => c.textContent
+      ),
+      ["r12", "widget.ts", strings.actions.M]
+    );
+    assert.deepStrictEqual(
+      Array.from(doc.querySelectorAll("#askSuggest .ask-suggest-chip")).map(
+        (c: any) => c.textContent
+      ),
+      [
+        strings.askSuggestReview,
+        strings.askSuggestRisks,
+        strings.askSuggestTests,
+        strings.askSuggestSimplify
+      ]
+    );
+    assert.equal(send.disabled, true);
+
+    // 建议 chip 填入输入框并启用发送。
+    (
+      doc.querySelectorAll(
+        "#askSuggest .ask-suggest-chip"
+      )[1] as HTMLButtonElement
+    ).click();
+    assert.equal(input.value, strings.askSuggestRisks);
+    assert.equal(send.disabled, false);
+    // Shift+Enter 不发送；Enter 发送并关闭浮层。
+    input.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key: "Enter",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    assert.equal(posted.filter(m => m.action === "askFile").length, 0);
+    input.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    assert.ok(popover.hidden);
+    let sent = posted.filter(m => m.command === "runCommand").at(-1);
+    assert.equal(sent.action, "askFile");
+    assert.equal(sent.args.revision, "12");
+    assert.equal(sent.args.path, "/trunk/src/widget.ts");
+    assert.equal(sent.args.action, "M");
+    assert.equal(sent.args.question, strings.askSuggestRisks);
+
+    // 修订行提问：上下文是 r12 + 作者；Esc 关闭并归还焦点到表格。
+    const row = rows(window)[0];
+    row.focus();
+    row.dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    (
+      Array.from(menu.querySelectorAll("button.item")).find(
+        (b: any) => b.textContent === strings.askAi
+      ) as HTMLButtonElement
+    ).click();
+    assert.deepStrictEqual(
+      Array.from(doc.querySelectorAll("#askContext .ask-chip")).map(
+        (c: any) => c.textContent
+      ),
+      ["r12", "alice"]
+    );
+    assert.equal(input.value, "");
+    // 空问题不发送。
+    send.click();
+    assert.ok(!popover.hidden);
+    input.value = "   ";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    assert.equal(send.disabled, true);
+    input.value = "这次提交安全吗？";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    assert.equal(send.disabled, false);
+    // Esc 留在 textarea：只关闭浮层并归还焦点到菜单打开前的焦点元素
+    // （右键行会把焦点移到修订表，与既有菜单行为一致）。
+    input.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    assert.ok(popover.hidden);
+    assert.equal(doc.activeElement, doc.getElementById("commitsTable"));
+    // 发送后从新浮层取消同样归还焦点，且不发命令。
+    row.dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    (
+      Array.from(menu.querySelectorAll("button.item")).find(
+        (b: any) => b.textContent === strings.askAi
+      ) as HTMLButtonElement
+    ).click();
+    input.value = "还没有发送";
+    doc.getElementById("askCancel").click();
+    assert.ok(popover.hidden);
+    assert.equal(posted.filter(m => m.action === "askRevision").length, 0);
+    assert.equal(doc.activeElement, doc.getElementById("commitsTable"));
+
+    // 修订行提问发送 askRevision。
+    row.dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    (
+      Array.from(menu.querySelectorAll("button.item")).find(
+        (b: any) => b.textContent === strings.askAi
+      ) as HTMLButtonElement
+    ).click();
+    input.value = "解释一下第 3 个 hunk";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    send.click();
+    sent = posted.filter(m => m.command === "runCommand").at(-1);
+    assert.equal(sent.action, "askRevision");
+    assert.equal(sent.args.revision, "12");
+    assert.equal(sent.args.question, "解释一下第 3 个 hunk");
+
+    // 点击浮层外部关闭且不发送。
+    row.dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    (
+      Array.from(menu.querySelectorAll("button.item")).find(
+        (b: any) => b.textContent === strings.askAi
+      ) as HTMLButtonElement
+    ).click();
+    doc.body.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    assert.ok(popover.hidden);
+    window.close();
+  });
+
+  test("webview 失焦或隐藏时收起右键菜单和 AI 提问浮层，且不把焦点抢回", async () => {
+    const { window, posted } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    const menu = doc.getElementById("menu");
+    const popover = doc.getElementById("askPopover");
+    const context = (row: Element) =>
+      row.dispatchEvent(
+        new window.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10
+        })
+      );
+    const openAskFromRevisionMenu = () => {
+      context(rows(window)[0]);
+      const ask = Array.from(menu.querySelectorAll("button.item")).find(
+        (b: any) => b.textContent === strings.askAi
+      ) as HTMLButtonElement;
+      ask.click();
+    };
+
+    // 焦点丢给编辑器、其他视图或别的窗口时 webview 收不到 document click：
+    // 菜单必须随 blur 收起，并且不能像 Escape/resize 那样把焦点归还到表格
+    // （那会把焦点从用户刚点的地方抢回来）。
+    context(rows(window)[0]);
+    assert.ok(menu.classList.contains("open"));
+    assert.equal(doc.activeElement, menu.querySelector("button"));
+    window.dispatchEvent(new window.Event("blur"));
+    assert.ok(!menu.classList.contains("open"), "blur 后菜单应关闭");
+    assert.equal(menu.textContent, "");
+    assert.equal(
+      doc.getElementById("more").getAttribute("aria-expanded"),
+      "false"
+    );
+    assert.equal(doc.activeElement, doc.body, "失焦关闭不应把焦点抢回 webview");
+    assert.equal(
+      posted.filter(m => m.command === "runCommand").length,
+      0,
+      "失焦本身不触发任何命令"
+    );
+
+    // 提问浮层同样随失焦收起，草稿清空且不发送。
+    openAskFromRevisionMenu();
+    assert.equal(popover.hidden, false);
+    assert.equal(doc.activeElement, doc.getElementById("askInput"));
+    window.dispatchEvent(new window.Event("blur"));
+    assert.ok(popover.hidden, "blur 后提问浮层应关闭");
+    assert.equal(
+      (doc.getElementById("askInput") as HTMLTextAreaElement).value,
+      ""
+    );
+    assert.equal(doc.activeElement, doc.body);
+    assert.equal(posted.filter(m => m.command === "runCommand").length, 0);
+
+    // 窗口被隐藏（切到别的标签、最小化）时同样收起；仍可见时保持原状。
+    context(rows(window)[0]);
+    assert.ok(menu.classList.contains("open"));
+    Object.defineProperty(doc, "hidden", {
+      configurable: true,
+      get: () => false
+    });
+    doc.dispatchEvent(new window.Event("visibilitychange"));
+    assert.ok(menu.classList.contains("open"), "可见状态下不应关闭");
+    Object.defineProperty(doc, "hidden", {
+      configurable: true,
+      get: () => true
+    });
+    doc.dispatchEvent(new window.Event("visibilitychange"));
+    assert.ok(!menu.classList.contains("open"), "隐藏后菜单应关闭");
+    assert.equal(doc.activeElement, doc.body);
+
+    openAskFromRevisionMenu();
+    assert.equal(popover.hidden, false);
+    doc.dispatchEvent(new window.Event("visibilitychange"));
+    assert.ok(popover.hidden, "隐藏后提问浮层应关闭");
+    window.close();
+  });
+
+  test("AI 子菜单打开时按触发器与视口定位：右侧放不下就翻到左侧并夹在视口内", async () => {
+    // 回归：.menu 是 overflow: hidden auto 的滚动容器，原先 absolute 定位的
+    // 子菜单被裁切在菜单边界里，点 AI 右侧箭头看起来毫无反应。子菜单必须
+    // 用 fixed 定位按触发器的视口矩形摆放，不依赖任何滚动容器的裁剪。
+    const { window } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    const menu = doc.getElementById("menu");
+    const triggerBox = { left: 100, right: 280, top: 120, bottom: 146 };
+    const subBox = { width: 200, height: 120 };
+    window.innerWidth = 1000;
+    window.innerHeight = 600;
+    rows(window)[0].dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    const trigger = menu.querySelector(".sub-trigger") as HTMLElement;
+    trigger.getBoundingClientRect = () => triggerBox as DOMRect;
+
+    // 首次打开时子菜单还没有尺寸（jsdom 无布局），量出尺寸后再开一次才定位。
+    trigger.click();
+    const sub = menu.querySelector(".menu-submenu") as HTMLElement;
+    assert.ok(!sub.hidden);
+    sub.getBoundingClientRect = () =>
+      ({
+        ...subBox,
+        left: Number.parseFloat(sub.style.left) || 0,
+        top: Number.parseFloat(sub.style.top) || 0,
+        right: (Number.parseFloat(sub.style.left) || 0) + subBox.width,
+        bottom: (Number.parseFloat(sub.style.top) || 0) + subBox.height
+      }) as DOMRect;
+
+    // 宽视口：右侧放得下 → 子菜单在触发器右侧、与触发器顶部对齐，不翻转。
+    trigger.click();
+    assert.equal(sub.style.left, `${triggerBox.right + 2}px`);
+    assert.equal(sub.style.top, `${triggerBox.top - 4}px`);
+    assert.ok(!sub.classList.contains("flip"));
+    // 再点一次仍落在同一位置（闭合态下重新计算不会漂移）。
+    trigger.click();
+    assert.equal(sub.style.left, `${triggerBox.right + 2}px`);
+    assert.equal(sub.style.top, `${triggerBox.top - 4}px`);
+
+    // 窄视口：右侧放不下、左侧放得下 → 翻到触发器左侧。
+    window.innerWidth = 420;
+    triggerBox.left = 230;
+    triggerBox.right = 300;
+    trigger.click();
+    assert.ok(sub.classList.contains("flip"));
+    assert.equal(sub.style.left, `${230 - 2 - subBox.width}px`);
+    assert.equal(sub.style.top, `${triggerBox.top - 4}px`);
+
+    // 两侧都放不下：夹在视口内（不越过左缘也不越过右缘），底部不越过视口。
+    window.innerWidth = 300;
+    window.innerHeight = 200;
+    triggerBox.left = 150;
+    triggerBox.right = 280;
+    triggerBox.top = 170;
+    triggerBox.bottom = 196;
+    trigger.click();
+    // 窄到两侧都不够时按空间较大的一侧翻转，再由视口夹紧；量一次后位置稳定。
+    trigger.click();
+    const left = Number.parseFloat(sub.style.left);
+    const top = Number.parseFloat(sub.style.top);
+    assert.ok(left >= 4, `submenu left ${left} must stay inside the viewport`);
+    assert.ok(
+      left + subBox.width <= 300 - 4,
+      `submenu right ${left + subBox.width} must stay inside the viewport`
+    );
+    assert.ok(top >= 4, `submenu top ${top} must stay inside the viewport`);
+    assert.ok(
+      top + subBox.height <= 200 - 4,
+      `submenu bottom ${top + subBox.height} must stay inside the viewport`
+    );
+    window.close();
+  });
+
+  test("菜单项图标全部是 16px 描边内联 SVG，AI 分组不含 emoji", async () => {
+    const { window } = openDom();
+    await postState(window, state());
+    const doc = window.document;
+    doc.getElementById("menu").innerHTML = "";
+    rows(window)[0].dispatchEvent(
+      new window.MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10
+      })
+    );
+    const menu = doc.getElementById("menu");
+    const icons = Array.from(
+      menu.querySelectorAll(".item-icon svg, .menu-group svg")
+    ) as SVGElement[];
+    assert.ok(icons.length >= 3);
+    for (const svg of icons) {
+      assert.equal(svg.getAttribute("width"), "16");
+      assert.equal(svg.getAttribute("height"), "16");
+      assert.equal(svg.getAttribute("fill"), "none");
+      assert.equal(svg.getAttribute("stroke"), "currentColor");
+    }
+    assert.ok(!/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(menu.innerHTML));
+    window.close();
+  });
+
   suite("paging", () => {
     /**
      * An observer the test can fire by hand.

@@ -46,6 +46,29 @@ export class NoStagedChangesError extends Error {
 }
 
 /**
+ * The configured model cannot be used until the user fixes the AI settings —
+ * either the selected custom model was deleted, or no language model is
+ * available at all. Callers (the AI analysis panel) surface a button that
+ * opens Configure AI Models instead of just printing the error.
+ */
+export class ModelUnavailableError extends Error {
+  readonly code = "model-unavailable";
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+/** Whether `error` should lead the user to the AI model configuration. */
+export function isModelConfigError(error: unknown): boolean {
+  return (
+    error instanceof ModelUnavailableError ||
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { code?: unknown }).code === "model-unavailable")
+  );
+}
+
+/**
  * Build the prompt from the configured template. `{history}` is optional in
  * custom templates: when it is absent the style examples are appended so the
  * feature still works for templates written before it existed.
@@ -124,6 +147,28 @@ interface SelectedModel {
   builtin?: LanguageModelChat[];
 }
 
+/**
+ * Build the commit-message prompt for an explicit change context: either a
+ * unified diff, or a readable list of paths when every change was binary.
+ * `{history}` and `{language}` behave exactly as in the diff prompt, so a
+ * custom `svn.ai.prompt` template works for the commit dialog too.
+ */
+export function buildCommitMessagePrompt(
+  diff: string,
+  history: string[] = [],
+  files: readonly string[] = []
+): string {
+  let base = diff;
+  if (!diff.trim() && files.length > 0) {
+    const listed = files.map(line => `- ${line}`).join("\n");
+    base =
+      "The following files changed, but their changes are binary or have no textual diff:\n" +
+      listed +
+      "\n";
+  }
+  return buildPrompt(base, history);
+}
+
 export class AIProvider {
   /**
    * Resolve the configured model before any network or diff work:
@@ -137,7 +182,7 @@ export class AIProvider {
         return { custom: selected };
       }
       // 指向已删除的自定义模型：不静默回退到其它服务，直接给出明确错误。
-      throw new Error(
+      throw new ModelUnavailableError(
         l10n.t(
           "The selected custom model no longer exists. Choose another model in Configure AI Models."
         )
@@ -176,7 +221,7 @@ export class AIProvider {
 
     const models = selection.builtin ?? [];
     if (models.length === 0) {
-      throw new Error(
+      throw new ModelUnavailableError(
         l10n.t(
           "No language model available. Please install GitHub Copilot or another LM extension."
         )
@@ -205,14 +250,39 @@ export class AIProvider {
   }
 
   /**
+   * 当前生效的模型显示名，仅供面板标题与日志表状态展示：
+   * 自定义模型取 displayName；内置通道取 `ai.model` 匹配到的模型名或首个模型名；
+   * 都没有时返回 undefined（由界面回退为“自动选择”）。
+   */
+  public async currentModelLabel(): Promise<string | undefined> {
+    if (!configuration.get<boolean>("ai.enabled", true)) {
+      return undefined;
+    }
+    try {
+      const selection = await this.resolveSelection();
+      if (selection.custom) {
+        return selection.custom.displayName || selection.custom.modelId;
+      }
+      const model = selection.builtin?.[0];
+      return model
+        ? model.name || `${model.vendor}/${model.family}`
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * General-purpose one-shot prompt: same model selection and response
    * cleanup as commit-message generation, for features like changelog
-   * drafting and conflict explanation.
+   * drafting and conflict explanation. When `onChunk` is given, partial
+   * cleaned text is reported as it streams in.
    */
   public async generateText(
     prompt: string,
     progress: Progress<{ message?: string }>,
-    token: CancellationToken
+    token: CancellationToken,
+    onChunk?: (text: string) => void
   ): Promise<string> {
     if (!configuration.get<boolean>("ai.enabled", true)) {
       throw new Error(
@@ -225,12 +295,17 @@ export class AIProvider {
       progress.report({
         message: l10n.t("Asking {0}...", selection.custom.displayName)
       });
-      return this.generateWithCustomModel(selection.custom, prompt, token);
+      return this.generateCustomWithFallback(
+        selection.custom,
+        prompt,
+        token,
+        onChunk
+      );
     }
 
     const models = selection.builtin ?? [];
     if (models.length === 0) {
-      throw new Error(
+      throw new ModelUnavailableError(
         l10n.t(
           "No language model available. Please install GitHub Copilot or another LM extension."
         )
@@ -248,6 +323,75 @@ export class AIProvider {
     let result = "";
     for await (const chunk of response.text) {
       result += chunk;
+      if (onChunk) {
+        onChunk(this.cleanResponse(result));
+      }
+    }
+    return this.cleanResponse(result);
+  }
+
+  /**
+   * Multi-turn chat variant of `generateText` for the analysis panel.
+   *
+   * Both channels keep real user/assistant roles: the custom-model path posts
+   * the transcript as role-tagged `{ role, content }` messages through
+   * `streamModelText` (Chat Completions, Responses and Anthropic Messages each
+   * accept string content), and the built-in channel passes
+   * `LanguageModelChatMessage.User` / `.Assistant`. Both stream partial
+   * cleaned text through `onChunk`.
+   */
+  public async generateChat(
+    messages: readonly { role: "user" | "assistant"; content: string }[],
+    progress: Progress<{ message?: string }>,
+    token: CancellationToken,
+    onChunk?: (text: string) => void
+  ): Promise<string> {
+    if (!configuration.get<boolean>("ai.enabled", true)) {
+      throw new Error(
+        l10n.t("AI features are disabled in settings (svn.ai.enabled).")
+      );
+    }
+    const selection = await this.resolveSelection();
+
+    if (selection.custom) {
+      progress.report({
+        message: l10n.t("Asking {0}...", selection.custom.displayName)
+      });
+      return this.generateCustomWithFallback(
+        selection.custom,
+        messages,
+        token,
+        onChunk
+      );
+    }
+
+    const models = selection.builtin ?? [];
+    if (models.length === 0) {
+      throw new ModelUnavailableError(
+        l10n.t(
+          "No language model available. Please install GitHub Copilot or another LM extension."
+        )
+      );
+    }
+    const model = models[0];
+    progress.report({ message: l10n.t("Asking {0}...", model.name) });
+
+    const chatMessages = messages.map(message =>
+      message.role === "user"
+        ? LanguageModelChatMessage.User(message.content)
+        : LanguageModelChatMessage.Assistant(message.content)
+    );
+    const response: LanguageModelChatResponse = await model.sendRequest(
+      chatMessages,
+      {},
+      token
+    );
+    let result = "";
+    for await (const chunk of response.text) {
+      result += chunk;
+      if (onChunk) {
+        onChunk(this.cleanResponse(result));
+      }
     }
     return this.cleanResponse(result);
   }
@@ -314,7 +458,7 @@ export class AIProvider {
 
     const models = selection.builtin ?? [];
     if (models.length === 0) {
-      throw new Error(
+      throw new ModelUnavailableError(
         l10n.t(
           "No language model available. Please install GitHub Copilot or another LM extension."
         )
@@ -374,7 +518,7 @@ export class AIProvider {
    */
   private async generateCustomWithFallback(
     primary: CustomModel,
-    prompt: string,
+    prompt: string | readonly { role: "user" | "assistant"; content: string }[],
     token: CancellationToken,
     onChunk?: (text: string) => void
   ): Promise<string> {

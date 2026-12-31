@@ -251,7 +251,7 @@ suite("自定义模型：地址与请求", () => {
       true
     );
     assert.deepStrictEqual(responses.input, [
-      { role: "user", content: [{ type: "input_text", text: "hello" }] }
+      { role: "user", content: "hello" }
     ]);
     assert.deepStrictEqual(responses.reasoning, {
       effort: "low",

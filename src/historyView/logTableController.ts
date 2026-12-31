@@ -1,6 +1,11 @@
 import { commands, Disposable, l10n, Uri, window } from "vscode";
+import { AIProvider } from "../ai/aiProvider";
+import { AiAnalysisPanel } from "../ai/aiAnalysisPanel";
+import { AnalysisKind, AnalysisPreset } from "../ai/analysisContext";
+import { customModelStore } from "../ai/customModelStore";
 import { ISvnLogEntry, ISvnLogEntryPath } from "../common/types";
 import { LineStats } from "../diffStats";
+import { configuration } from "../helpers/configuration";
 import { encodeForEditor, tempSvnFs } from "../temp_svn_fs";
 import {
   ILogSourceInfo,
@@ -12,6 +17,21 @@ import {
   transform
 } from "./common";
 import { RepoLogProvider } from "./repoLogProvider";
+
+/** Row actions that hand the selected change to the AI analysis panel. */
+const AI_ACTIONS: Record<
+  string,
+  { readonly kind: AnalysisKind; readonly preset: AnalysisPreset }
+> = {
+  analyzeRevision: { kind: "revision", preset: "analyze" },
+  reviewRevision: { kind: "revision", preset: "review" },
+  purposeRevision: { kind: "revision", preset: "purpose" },
+  testsRevision: { kind: "revision", preset: "tests" },
+  analyzeRange: { kind: "range", preset: "analyze" },
+  analyzeFile: { kind: "file", preset: "analyze" },
+  askRevision: { kind: "ask", preset: "analyze" },
+  askFile: { kind: "ask", preset: "analyze" }
+};
 
 /** One row as the webview receives it. */
 export interface ITableEntry {
@@ -52,6 +72,10 @@ export interface ITableState {
   readonly loadingAll: boolean;
   readonly error: string | undefined;
   readonly retryAction?: LogAction;
+  /** Whether the row context menu offers the AI group (`svn.ai.enabled`). */
+  readonly aiEnabled: boolean;
+  /** Display name of the currently selected AI model, when known. */
+  readonly aiModelName?: string;
 }
 
 /** A command the webview asked for, with the row it was requested on. */
@@ -61,6 +85,8 @@ export interface IRowArgs {
   readonly action?: string;
   /** For `compareRevisions`: the other end of the range (older one). */
   readonly from?: string;
+  /** For the AI ask actions: the user's typed question. */
+  readonly question?: string;
 }
 
 /** The message shape the webview sends back. */
@@ -106,6 +132,9 @@ export class LogTableController implements Disposable {
   private disposed = false;
   private statsTimer?: ReturnType<typeof setTimeout>;
   private pendingStats?: { key: string; revision: string };
+  private readonly ai = new AIProvider();
+  private aiEnabledValue: boolean;
+  private aiModelName?: string;
 
   constructor(
     private readonly provider: RepoLogProvider,
@@ -115,6 +144,7 @@ export class LogTableController implements Disposable {
   ) {
     // 补接视图创建前的“查看此路径日志”请求。已有视图仍各自维护选择。
     this.activeKey = provider.activeSource;
+    this.aiEnabledValue = configuration.get<boolean>("ai.enabled", true);
     this.disposables.push(
       provider.onDidChangeLogData(key => this.onLogDataChanged(key)),
       // A user action explicitly targeted a source (added it, or asked for
@@ -127,8 +157,38 @@ export class LogTableController implements Disposable {
         }
         this.select(key);
         void this.ensureEntries();
+      }),
+      customModelStore.onDidChange(() => {
+        void this.refreshAiState();
       })
     );
+    void this.refreshAiState();
+  }
+
+  /**
+   * Keep the AI toggle and model label in the posted state current. The
+   * label needs an async lookup (custom or built-in models), so it is cached
+   * and only posts when it actually changes; nothing is posted before the
+   * first state (the page has not asked for one yet).
+   */
+  private async refreshAiState(): Promise<void> {
+    if (this.disposed) return;
+    const enabled = configuration.get<boolean>("ai.enabled", true);
+    const label = await this.ai.currentModelLabel();
+    if (this.disposed) return;
+    const nextLabel = enabled ? label : undefined;
+    if (this.aiEnabledValue === enabled && this.aiModelName === nextLabel) {
+      return;
+    }
+    const previous = this.aiEnabledValue;
+    this.aiEnabledValue = enabled;
+    this.aiModelName = nextLabel;
+    if (this.lastState) {
+      this.postState();
+    } else if (previous !== enabled && this.activeKey !== undefined) {
+      // 页面已渲染但尚无请求时切换开关，需要把新状态推给当前表格。
+      this.postState();
+    }
   }
 
   public dispose() {
@@ -367,6 +427,13 @@ export class LogTableController implements Disposable {
       return;
     }
 
+    // AI 分析与自定义提问走独立面板，不经过树节点命令。
+    const aiAction = AI_ACTIONS[command];
+    if (aiAction) {
+      await this.runAiAction(command, aiAction, key, entry, args);
+      return;
+    }
+
     const commandMap: Record<string, string> = {
       copyRevision: "svn.repolog.copyrevision",
       copyMessage: "svn.repolog.copymsg",
@@ -405,6 +472,62 @@ export class LogTableController implements Disposable {
     if (target) {
       await commands.executeCommand(target, pathNode);
     }
+  }
+
+  /**
+   * Collect the row's change context and open the AI analysis panel.
+   *
+   * The panel owns the SVN read, the disclosure and the model call; this only
+   * resolves the log source and the row it belongs to, so closing the sidebar
+   * table mid-request does not interrupt generation.
+   */
+  private async runAiAction(
+    command: string,
+    aiAction: { readonly kind: AnalysisKind; readonly preset: AnalysisPreset },
+    key: string,
+    entry: ISvnLogEntry,
+    args: IRowArgs
+  ): Promise<void> {
+    if (!configuration.get<boolean>("ai.enabled", true)) {
+      window.showErrorMessage(
+        l10n.t("AI features are disabled in settings (svn.ai.enabled).")
+      );
+      return;
+    }
+    const cached = this.provider.getCachedLog(key);
+    if (!cached) {
+      return;
+    }
+    const isAsk = command === "askRevision" || command === "askFile";
+    const question = isAsk ? (args.question || "").trim() : undefined;
+    if (isAsk && !question) {
+      // 浮层已经拦住空问题；这里兜底避免空请求打开面板。
+      return;
+    }
+    const path =
+      aiAction.kind === "file" || command === "askFile" ? args.path : undefined;
+    if (aiAction.kind === "file" && !path) {
+      return;
+    }
+    const memento =
+      typeof this.provider.aiDisclosureMemento === "function"
+        ? this.provider.aiDisclosureMemento()
+        : undefined;
+    AiAnalysisPanel.open({
+      repo: cached.repo,
+      logTarget: cached.svnTarget,
+      entry,
+      kind: aiAction.kind,
+      preset: aiAction.preset,
+      args: {
+        revision: args.revision,
+        path,
+        action: args.action,
+        from: aiAction.kind === "range" ? args.from : undefined,
+        question
+      },
+      memento
+    });
   }
 
   /**
@@ -538,7 +661,9 @@ export class LogTableController implements Disposable {
       loading,
       loadingAll: !!page?.loadingAll,
       error: failure?.message,
-      retryAction: failure?.action
+      retryAction: failure?.action,
+      aiEnabled: this.aiEnabledValue,
+      aiModelName: this.aiModelName
     };
 
     this.lastState = state;

@@ -410,7 +410,8 @@ export function toStoredCustomModel(model: CustomModel): CustomModel {
 }
 
 export function generateModelId(existing: Iterable<string>): string {
-  const used = new Set(existing);
+  // 批量导入已维护已用 ID 集合，逐条复制会使导入耗时呈平方增长。
+  const used = existing instanceof Set ? existing : new Set(existing);
   for (let i = 0; i < 10000; i++) {
     const id = `cm_${Date.now().toString(36)}_${Math.random()
       .toString(36)
@@ -547,12 +548,39 @@ export function extractModelIds(body: unknown): string[] {
   return [...ids].sort((a, b) => a.localeCompare(b));
 }
 
+/** 对话中的一条消息（用户或助手），所有协议共用同一结构。 */
+export interface CustomChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/**
+ * Normalize the model-facing message list into `{ role, content }` items
+ * with plain string content. Chat Completions and Anthropic Messages accept
+ * the roles verbatim; the OpenAI Responses endpoint accepts EasyInputMessage
+ * items whose `content` is a string. Its content-part form only allows
+ * `input_text` parts, so replaying an assistant answer as `output_text`
+ * parts is rejected with HTTP 400 validation errors by strict gateways.
+ * Used by both the single-prompt path (one user message) and the analysis
+ * panel's multi-turn conversation.
+ */
+function chatMessagesFor(
+  messages: readonly CustomChatMessage[]
+): Array<{ role: string; content: string }> {
+  return messages.map(message => ({
+    role: message.role,
+    content: message.content
+  }));
+}
+
 /** 校验思考强度与上下文/输出长度组合后组装请求体。 */
 export function buildRequestBody(
   model: CustomModelInput,
-  prompt: string,
+  prompt: string | readonly CustomChatMessage[],
   stream: boolean
 ): Record<string, unknown> {
+  const messages: readonly CustomChatMessage[] =
+    typeof prompt === "string" ? [{ role: "user", content: prompt }] : prompt;
   const body: Record<string, unknown> = {
     model: model.modelId,
     stream
@@ -560,7 +588,7 @@ export function buildRequestBody(
   const maxTokens = model.maxOutputTokens;
   if (model.type === "openai") {
     if (model.openaiEndpoint === "/v1/chat/completions") {
-      body.messages = [{ role: "user", content: prompt }];
+      body.messages = chatMessagesFor(messages);
       if (stream) {
         body.stream_options = { include_usage: true };
       }
@@ -573,9 +601,7 @@ export function buildRequestBody(
     } else {
       body.instructions =
         "You are a concise, accurate assistant. Follow the user's instructions and output only the requested text.";
-      body.input = [
-        { role: "user", content: [{ type: "input_text", text: prompt }] }
-      ];
+      body.input = chatMessagesFor(messages);
       if (maxTokens !== null) {
         body.max_output_tokens = maxTokens;
       }
@@ -588,7 +614,7 @@ export function buildRequestBody(
     }
   } else {
     body.max_tokens = maxTokens ?? DEFAULT_ANTHROPIC_MAX_TOKENS;
-    body.messages = [{ role: "user", content: prompt }];
+    body.messages = chatMessagesFor(messages);
     if (model.anthropicThinkingEffort) {
       body.thinking = { type: "adaptive", display: "summarized" };
       body.output_config = { effort: model.anthropicThinkingEffort };

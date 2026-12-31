@@ -386,6 +386,151 @@ tr.compare-from .cell-revision {
     button.item:focus { outline: 2px solid Highlight; outline-offset: -2px; }
   }
   .separator { height: 1px; margin-block: 4px; background: var(--vscode-menu-separatorBackground, var(--rule)); }
+  // AI group heading: a quiet label with a sparkle, never a menu item.
+  .menu-group {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 8px 2px;
+    color: var(--quiet);
+    font-size: var(--small);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .item-icon, .sub-chevron {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    color: var(--quiet);
+    svg { width: 16px; height: 16px; }
+  }
+  .sub-chevron svg { width: 12px; height: 12px; }
+  button.item > span:not(.item-icon):not(.sub-chevron) {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  button.item:focus .item-icon, button.item:focus .sub-chevron { color: var(--vscode-menu-selectionForeground, var(--vscode-menu-foreground, var(--fg))); }
+  // Submenu: a fly-out anchored next to its trigger by `placeSubmenu`.
+  // It is `position: fixed` because the menu scrolls (`overflow: hidden auto`),
+  // which would otherwise clip an absolutely positioned fly-out to the menu's
+  // own box. `left`/`top` are set from the trigger's viewport rectangle and
+  // `flip` marks a fly-out placed on the trigger's inline-start side.
+  .menu-sub { position: relative; }
+  .menu-submenu {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: max-content;
+    min-width: min(15em, calc(100vw - 12px));
+    max-width: min(23em, calc(100vw - 12px));
+    max-height: calc(100vh - 8px);
+    padding: 4px;
+    overflow: hidden auto;
+    color: var(--vscode-menu-foreground, var(--fg));
+    background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--surface)));
+    border: 1px solid var(--vscode-menu-border, var(--rule));
+    border-radius: 5px;
+    box-shadow: 0 4px 14px var(--vscode-widget-shadow, transparent);
+    &[hidden] { display: none !important; }
+    button.item {
+      width: auto;
+      &:hover:not(:focus) { background: var(--vscode-list-hoverBackground, var(--hover)); }
+      &:focus { background: var(--vscode-menu-selectionBackground, var(--hover)); color: var(--vscode-menu-selectionForeground, inherit); }
+    }
+  }
+  .sub-trigger[aria-expanded="true"] {
+    background: var(--vscode-menu-selectionBackground, var(--hover));
+    color: var(--vscode-menu-selectionForeground, inherit);
+    .item-icon, .sub-chevron { color: var(--vscode-menu-selectionForeground, var(--fg)); }
+  }
+  @media (forced-colors: active) {
+    .menu-group { color: CanvasText; }
+    .item-icon, .sub-chevron { color: CanvasText; }
+    .menu-submenu { border-color: CanvasText; }
+  }
+}
+
+// Lightweight ask popover: context chips, suggestion chips, question field.
+// Same floating surface as the context menu, wider, and never taller than
+// the viewport.
+.ask-popover {
+  display: none;
+  position: fixed;
+  z-index: 4;
+  left: 0;
+  top: 0;
+  width: min(360px, calc(100vw - 12px));
+  max-height: calc(100vh - 12px);
+  padding: 10px;
+  overflow: hidden auto;
+  color: var(--vscode-menu-foreground, var(--fg));
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--surface)));
+  border: 1px solid var(--vscode-menu-border, var(--rule));
+  border-radius: 8px;
+  box-shadow: 0 4px 14px var(--vscode-widget-shadow, transparent);
+  &.open { display: flex; flex-direction: column; gap: 8px; }
+  .ask-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .ask-icon { display: inline-grid; place-items: center; flex: none; color: var(--accent-ink); }
+  .ask-icon svg { width: 14px; height: 14px; }
+  .ask-title { font-weight: 600; font-size: var(--small); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ask-head .spacer { flex: 1 1 auto; }
+  .ask-head .icon-button { width: 22px; height: 22px; min-width: 22px; min-height: 22px; }
+  .ask-context { display: flex; flex-wrap: wrap; gap: 5px; }
+  .ask-chip {
+    max-width: 100%;
+    padding: 1px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--rule);
+    background: color-mix(in srgb, var(--fg) 5%, var(--surface));
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: var(--small);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ask-suggest { display: flex; flex-wrap: wrap; gap: 5px; }
+  .ask-suggest-chip {
+    min-height: 24px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--rule));
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    color: var(--fg);
+    font-size: var(--small);
+    font-weight: 500;
+    white-space: normal;
+    text-align: start;
+    &:hover:enabled { background: var(--hover); border-color: color-mix(in srgb, var(--accent) 50%, var(--rule)); }
+  }
+  textarea {
+    width: 100%;
+    min-height: 60px;
+    resize: vertical;
+    line-height: 1.45;
+  }
+  .ask-actions { display: flex; align-items: center; gap: 6px; }
+  .ask-actions .status { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ask-actions button.small { min-height: 26px; padding: 2px 10px; font-size: var(--small); }
+  button.primary.small {
+    background: var(--vscode-button-background);
+    color: var(--vscode-button-foreground);
+    border-color: var(--vscode-button-border, var(--vscode-contrastBorder, transparent));
+    &:hover:enabled { background: var(--vscode-button-hoverBackground); }
+  }
+}
+@media (forced-colors: active) {
+  .ask-popover, .ask-chip, .ask-suggest-chip { border-color: CanvasText; }
+  .ask-chip, .ask-suggest-chip { background: Canvas; color: CanvasText; }
+  .ask-icon { color: Highlight; }
+}
+@media (max-height: 185px) {
+  .menu .menu-group { padding-block: 1px; }
 }
 
 @media (max-width: 820px) {

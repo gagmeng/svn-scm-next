@@ -6,7 +6,8 @@ type ScriptName =
   | "path-highlight"
   | "commit-message"
   | "log-table"
-  | "ai-settings";
+  | "ai-settings"
+  | "ai-analysis";
 const scripts = new Map<ScriptName, string>();
 
 // tsc 与 Webpack 都把本模块放在扩展的 out 根目录。
@@ -26,7 +27,7 @@ export function webviewScript(name: ScriptName): string {
 
 export function stylesheet(
   view: Webview,
-  name: "commit-message" | "log-table" | "ai-settings"
+  name: "commit-message" | "log-table" | "ai-settings" | "ai-analysis"
 ): string {
   const file = Uri.file(path.join(__dirname, "..", "css", `${name}.css`));
   return view.asWebviewUri(file).toString();
